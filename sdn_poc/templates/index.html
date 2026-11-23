@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CHMSU SDN Controller Console | OpenFlow 1.3 QoS Management</title>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <!-- TOP HEADER -->
+    <header class="app-header">
+        <div class="header-brand-group">
+            <span class="status-indicator online" title="Ryu SDN Controller Online"></span>
+            <div class="brand-text">
+                <span class="system-title">Campus SDN Controller Console</span>
+                <span class="system-subtitle">CHMSU Core Network Infrastructure &bull; OpenFlow 1.3 Telemetry</span>
+            </div>
+            <div class="header-badges">
+                <span class="badge-chip"><span class="chip-dot"></span> OpenFlow 1.3 (0x04)</span>
+                <span class="badge-chip" id="header-cap-badge">Uplink Cap: 10.0 Mbps</span>
+                <span class="badge-chip mono" id="header-ofp-badge">TCP 127.0.0.1:6653</span>
+            </div>
+        </div>
+
+        <div class="header-right">
+            <button id="btn-run-benchmark" class="btn btn-primary" onclick="executeBenchmark()">
+                Run Batch Evaluation (50 Trials)
+            </button>
+        </div>
+    </header>
+
+    <!-- MAIN DASHBOARD -->
+    <main class="dashboard-body">
+        
+        <!-- UNIFIED COMMAND & CONTROL BAR -->
+        <section class="command-bar">
+            <!-- Left: Forwarding Policy Engine Toggle -->
+            <div class="command-block policy-command-block">
+                <div class="command-header">
+                    <span class="command-title">Active Forwarding Policy</span>
+                    <span class="policy-desc-inline" id="policy-desc-text">
+                        OpenFlow 1.3 + HiGHS LP
+                    </span>
+                </div>
+                <div class="policy-toggle">
+                    <button id="mode-fifo-btn" class="toggle-btn" onclick="switchMode('TRADITIONAL_FIFO')">
+                        Legacy Drop-Tail FIFO
+                    </button>
+                    <button id="mode-sdn-btn" class="toggle-btn active" onclick="switchMode('SDN_LP')">
+                        OpenFlow SDN + LP Optimizer
+                    </button>
+                </div>
+            </div>
+
+            <!-- Right: Traffic Source & Link Capacity Selection -->
+            <div class="command-block scenario-command-block">
+                <div class="command-header">
+                    <label for="scenario-select" class="command-title">Traffic Source &amp; Link Cap</label>
+                    <span class="scenario-sub-inline" id="traffic-source-sub">Live PC Wi-Fi &amp; sockets active</span>
+                </div>
+                <div class="scenario-control-wrap">
+                    <select id="scenario-select" class="select-input" onchange="onScenarioSelectChange(this.value)">
+                        <option value="live_host" selected>Live PC Wi-Fi &amp; Active Sockets (Real-Time)</option>
+                        <option value="exam_peak">Preset: Midterm Online Exam (Peak Overload)</option>
+                        <option value="congestion_storm">Preset: High Congestion (Bulk &amp; Streaming Surge)</option>
+                        <option value="normal">Preset: Standard Academic Hours</option>
+                        <option value="night_idle">Preset: Off-Peak / Evening</option>
+                    </select>
+                    <select id="capacity-select" class="select-input capacity-select-input" onchange="onCapacitySelectChange(this.value)" title="Bottleneck Uplink Capacity Cap">
+                        <option value="5">Cap: 5 Mbps</option>
+                        <option value="10" selected>Cap: 10 Mbps</option>
+                        <option value="25">Cap: 25 Mbps</option>
+                        <option value="50">Cap: 50 Mbps</option>
+                        <option value="100">Cap: 100 Mbps</option>
+                    </select>
+                </div>
+            </div>
+        </section>
+
+        <!-- KPI TELEMETRY METRICS -->
+        <section class="metrics-grid">
+            <!-- Priority RTT -->
+            <div class="metric-card" id="card-latency">
+                <div class="metric-header">
+                    <span class="metric-label">Priority Traffic RTT</span>
+                    <span class="status-tag" id="tag-latency">Conforming</span>
+                </div>
+                <div class="metric-main">
+                    <span class="metric-value" id="val-latency">14.2</span>
+                    <span class="metric-unit">ms</span>
+                </div>
+                <div class="metric-visual-spacer"></div>
+                <div class="metric-footer" id="sub-latency">
+                    Switch queue: 0.0 KB (0%) &bull; Jitter: 0.5 ms
+                </div>
+            </div>
+
+            <!-- Priority Loss Rate -->
+            <div class="metric-card" id="card-loss">
+                <div class="metric-header">
+                    <span class="metric-label">Priority Packet Drop</span>
+                    <span class="status-tag" id="tag-loss">0.00%</span>
+                </div>
+                <div class="metric-main">
+                    <span class="metric-value" id="val-loss">0.0</span>
+                    <span class="metric-unit">%</span>
+                </div>
+                <div class="metric-visual-spacer"></div>
+                <div class="metric-footer" id="sub-loss">
+                    Enforced via OpenFlow meter bands
+                </div>
+            </div>
+
+            <!-- Total Interface Throughput -->
+            <div class="metric-card" id="card-util">
+                <div class="metric-header">
+                    <span class="metric-label">Interface Utilization</span>
+                    <span class="status-tag neutral" id="tag-util">100.0 Mbps Cap</span>
+                </div>
+                <div class="metric-main">
+                    <span class="metric-value" id="val-util">100.0</span>
+                    <span class="metric-unit">Mbps</span>
+                </div>
+                <div class="progress-track">
+                    <div class="progress-fill" id="bar-util" style="width: 100%;"></div>
+                </div>
+                <div class="metric-footer" id="sub-util">
+                    Uplink load: 100.0% &bull; Ingress demand: 165.0 Mbps
+                </div>
+            </div>
+
+            <!-- LP Solver Latency -->
+            <div class="metric-card" id="card-solver">
+                <div class="metric-header">
+                    <span class="metric-label">LP Solver Runtime</span>
+                    <span class="status-tag neutral">SciPy HiGHS</span>
+                </div>
+                <div class="metric-main">
+                    <span class="metric-value" id="val-solver">2.1</span>
+                    <span class="metric-unit">ms</span>
+                </div>
+                <div class="metric-visual-spacer"></div>
+                <div class="metric-footer">
+                    Objective Z* = <span id="val-objective" class="mono">332.5</span> &bull; Status: Optimal
+                </div>
+            </div>
+        </section>
+
+        <!-- LIVE REAL-WORLD NETWORK INTERFACE & TCP PAYLOAD SHAPER TESTBENCH -->
+        <section class="live-realworld-grid">
+            <!-- Left: Live Connected Wi-Fi Devices & Active Socket Classifier -->
+            <div class="card-panel live-panel">
+                <div class="panel-header live-panel-header">
+                    <div class="panel-title-group">
+                        <h2 class="panel-heading">
+                            <span class="live-pulse-dot"></span> Live Wi-Fi Network &amp; Host Traffic
+                        </h2>
+                        <span class="panel-subheading" id="live-nic-subtitle">
+                            Scanning local Wi-Fi subnet &amp; active sockets...
+                        </span>
+                    </div>
+                    <div class="live-header-controls">
+                        <div class="policy-toggle compact-toggle">
+                            <button id="subtab-devices-btn" class="toggle-btn active" onclick="switchLiveView('devices')">
+                                Wi-Fi Devices (<span id="count-lan-devices">0</span>)
+                            </button>
+                            <button id="subtab-sockets-btn" class="toggle-btn" onclick="switchLiveView('sockets')">
+                                PC Apps (<span id="count-pc-sockets">0</span>)
+                            </button>
+                        </div>
+                        <div class="live-btn-group">
+                            <button id="btn-scan-lan" class="btn btn-secondary btn-sm" onclick="triggerLanScan()" title="Actively probe your local Wi-Fi subnet for connected phones, laptops, and routers">
+                                Scan Wi-Fi
+                            </button>
+                            <button id="btn-live-flood" class="btn btn-primary btn-sm" onclick="toggleLiveFlood()" title="Spawn 5 real multi-threaded TCP socket streams across your host network stack">
+                                Start TCP Flood
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="live-nic-strip">
+                    <div class="nic-stat-pill">
+                        <span class="nic-stat-label">This PC (Wi-Fi)</span>
+                        <strong class="mono" id="live-nic-name">Wi-Fi (192.168.254.108)</strong>
+                    </div>
+                    <div class="nic-stat-pill">
+                        <span class="nic-stat-label">Live Adapter Rate</span>
+                        <strong class="mono" id="live-nic-rate">0.00 Mbps (0 pkt/s)</strong>
+                    </div>
+                    <div class="nic-stat-pill">
+                        <span class="nic-stat-label">Gateway &amp; WAN Ping</span>
+                        <strong class="mono" id="live-internet-rtt">18.0 ms (1.1.1.1:443)</strong>
+                    </div>
+                    <div class="nic-stat-pill">
+                        <span class="nic-stat-label">OpenFlow TCP Control</span>
+                        <strong class="mono" id="live-ofp-endpoint" style="color:#059669;">127.0.0.1:6653</strong>
+                    </div>
+                </div>
+
+                <!-- View 1: Connected Wi-Fi / LAN Devices Table (Default) -->
+                <div id="live-devices-view" class="live-conn-table-wrap">
+                    <table class="data-table compact-table">
+                        <thead>
+                            <tr>
+                                <th>Connected Devices</th>
+                                <th>IP &amp; MAC Address</th>
+                                <th>Status</th>
+                                <th>QoS Queue</th>
+                            </tr>
+                        </thead>
+                        <tbody id="live-devices-body">
+                            <tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">Probing local Wi-Fi subnet for connected devices...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- View 2: Active PC Sockets & Processes Table -->
+                <div id="live-sockets-view" class="live-conn-table-wrap" style="display:none;">
+                    <table class="data-table compact-table">
+                        <thead>
+                            <tr>
+                                <th>Application (PID)</th>
+                                <th>Remote Endpoint</th>
+                                <th>Flow Class</th>
+                                <th>QoS Queue</th>
+                            </tr>
+                        </thead>
+                        <tbody id="live-connections-body">
+                            <tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">Scanning active Windows sockets...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Right: Real TCP Payload Transfer & QoS Shaper Testbench -->
+            <div class="card-panel live-panel">
+                <div class="panel-header">
+                    <div class="panel-title-group">
+                        <h2 class="panel-heading">Real TCP Payload Transfer &amp; QoS Shaper Testbench</h2>
+                        <span class="panel-subheading">
+                            Transmit real 512 KB TCP socket payloads through the active queue/meter pipeline
+                        </span>
+                    </div>
+                    <button class="btn btn-primary btn-sm" onclick="runDualLiveComparison()" id="btn-dual-test">
+                        Compare Priority vs Bulk Live
+                    </button>
+                </div>
+
+                <div class="shaper-test-body">
+                    <div class="shaper-btn-grid">
+                        <button class="shaper-test-btn acad-btn" onclick="runRealTransfer('f_lms', 'Priority Web & Cloud Payload')">
+                            <span class="shaper-btn-title">Test Priority Web Payload (512 KB)</span>
+                            <span class="shaper-btn-meta mono">TCP 443 &bull; Priority 500 &bull; Queue 1 Fast-Lane</span>
+                        </button>
+                        <button class="shaper-test-btn video-btn" onclick="runRealTransfer('f_video', 'Real-Time Video / VoIP Burst')">
+                            <span class="shaper-btn-title">Test Video Call Payload (512 KB)</span>
+                            <span class="shaper-btn-meta mono">UDP/TCP 3478 &bull; Priority 490 &bull; Queue 1</span>
+                        </button>
+                        <button class="shaper-test-btn stream-btn" onclick="runRealTransfer('f_stream', 'HD Media Stream Chunk')">
+                            <span class="shaper-btn-title">Test Media Stream Chunk (512 KB)</span>
+                            <span class="shaper-btn-meta mono">TCP 443 &bull; Priority 130 &bull; Meter #4 Cap</span>
+                        </button>
+                        <button class="shaper-test-btn bulk-btn" onclick="runRealTransfer('f_bulk', 'Bulk File Download')">
+                            <span class="shaper-btn-title">Test Bulk Download (512 KB)</span>
+                            <span class="shaper-btn-meta mono">TCP 6881 &bull; Priority 140 &bull; Meter #5 Cap</span>
+                        </button>
+                    </div>
+
+                    <div id="live-transfer-result-box" class="live-transfer-result-box">
+                        <div class="transfer-placeholder">
+                            Click any button above (or <strong>"Compare Priority vs Bulk Live"</strong>) to transmit a real 512 KB binary TCP payload through the switch and measure actual wall-clock completion time, queue stall, and throughput under <strong>Legacy FIFO</strong> vs <strong>OpenFlow SDN + LP</strong>.
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- MAIN WORKSPACE -->
+        <div class="workspace-layout">
+            
+            <!-- LEFT PANEL: TOPOLOGY & ALLOCATION -->
+            <section class="card-panel topology-section">
+                <div class="panel-header">
+                    <div class="panel-title-group">
+                        <h2 class="panel-heading">Live Network Topology</h2>
+                        <span class="panel-subheading">Open vSwitch Datapaths, Gateway Uplink &amp; Connected Endpoints</span>
+                    </div>
+                    <div class="panel-legend">
+                        <span class="legend-entry"><span class="legend-swatch col-green"></span> Priority (P5/P4)</span>
+                        <span class="legend-entry"><span class="legend-swatch col-blue"></span> Services (P3)</span>
+                        <span class="legend-entry"><span class="legend-swatch col-amber"></span> Streaming (P1)</span>
+                        <span class="legend-entry"><span class="legend-swatch col-red"></span> Bulk (P0.5)</span>
+                    </div>
+                </div>
+
+                <div class="canvas-wrapper">
+                    <canvas id="topologyCanvas" width="760" height="380"></canvas>
+                </div>
+                <div id="topologyTooltip" class="topology-tooltip"></div>
+
+                <!-- Bandwidth Allocation Bar -->
+                <div class="bandwidth-allocation-box">
+                    <div class="allocation-meta">
+                        <span class="allocation-title" id="alloc-box-title">Core Uplink Bandwidth Allocation (10.0 Mbps Egress Capacity):</span>
+                        <span class="allocation-stats mono" id="alloc-stats-text">Allocated: 0.0 / 10.0 Mbps</span>
+                    </div>
+                    <div class="allocation-bar" id="segmentedBar">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+            </section>
+
+            <!-- RIGHT PANEL: FLOW INGRESS CONTROLS -->
+            <section class="card-panel controls-section">
+                <div class="panel-header">
+                    <div class="panel-title-group">
+                        <h2 class="panel-heading">Flow Ingress Demand (<span id="controls-mode-label" style="color:#059669;">Live PC Sync</span>)</h2>
+                        <span class="panel-subheading">Auto-tracks your live Wi-Fi &amp; processes (drag any slider to override)</span>
+                    </div>
+                    <button id="btn-reset-demands" class="btn btn-secondary btn-sm" onclick="syncFromHostTraffic()" title="Return to continuous Live PC Wi-Fi tracking">Live Sync</button>
+                </div>
+
+                <div class="sliders-container">
+                    
+                    <!-- Flow 1: Web & Cloud Apps -->
+                    <div class="flow-row">
+                        <div class="flow-row-header">
+                            <div class="flow-name-group">
+                                <span class="flow-bullet col-green"></span>
+                                <span class="flow-title" id="title-f_lms">Web &amp; Cloud Apps</span>
+                                <span class="flow-meta-pill" id="pill-f_lms">TCP 443 &bull; W: 5.0</span>
+                            </div>
+                            <span class="flow-badge" id="badge-f_lms">0.00 Mbps</span>
+                        </div>
+                        <div class="flow-row-slider">
+                            <input type="range" class="range-input" id="slider-f_lms" min="0" max="50" step="0.1" value="0" oninput="onSliderChange()">
+                        </div>
+                        <div class="flow-row-meta">
+                            <span class="sla-spec" id="sla-f_lms">SLA: Min 25% Floor (Queue 1)</span>
+                            <span class="flow-alloc-text mono" id="alloc-f_lms">0.00 Mbps</span>
+                        </div>
+                    </div>
+
+                    <!-- Flow 2: Video & VoIP Calls -->
+                    <div class="flow-row">
+                        <div class="flow-row-header">
+                            <div class="flow-name-group">
+                                <span class="flow-bullet col-cyan"></span>
+                                <span class="flow-title" id="title-f_video">Video &amp; VoIP Calls</span>
+                                <span class="flow-meta-pill" id="pill-f_video">UDP 3478 &bull; W: 4.5</span>
+                            </div>
+                            <span class="flow-badge" id="badge-f_video">0.00 Mbps</span>
+                        </div>
+                        <div class="flow-row-slider">
+                            <input type="range" class="range-input" id="slider-f_video" min="0" max="50" step="0.1" value="0" oninput="onSliderChange()">
+                        </div>
+                        <div class="flow-row-meta">
+                            <span class="sla-spec" id="sla-f_video">SLA: Min 20% Floor (Queue 1)</span>
+                            <span class="flow-alloc-text mono" id="alloc-f_video">0.00 Mbps</span>
+                        </div>
+                    </div>
+
+                    <!-- Flow 3: System & Dev Services -->
+                    <div class="flow-row">
+                        <div class="flow-row-header">
+                            <div class="flow-name-group">
+                                <span class="flow-bullet col-blue"></span>
+                                <span class="flow-title" id="title-f_admin">System &amp; Dev Services</span>
+                                <span class="flow-meta-pill" id="pill-f_admin">TCP 8443 &bull; W: 3.0</span>
+                            </div>
+                            <span class="flow-badge" id="badge-f_admin">0.00 Mbps</span>
+                        </div>
+                        <div class="flow-row-slider">
+                            <input type="range" class="range-input" id="slider-f_admin" min="0" max="30" step="0.1" value="0" oninput="onSliderChange()">
+                        </div>
+                        <div class="flow-row-meta">
+                            <span class="sla-spec" id="sla-f_admin">SLA: Min 15% Floor (Queue 2)</span>
+                            <span class="flow-alloc-text mono" id="alloc-f_admin">0.00 Mbps</span>
+                        </div>
+                    </div>
+
+                    <!-- Flow 4: Media Streaming -->
+                    <div class="flow-row">
+                        <div class="flow-row-header">
+                            <div class="flow-name-group">
+                                <span class="flow-bullet col-amber"></span>
+                                <span class="flow-title" id="title-f_stream">Media Streaming</span>
+                                <span class="flow-meta-pill" id="pill-f_stream">QUIC 443 &bull; W: 1.0</span>
+                            </div>
+                            <span class="flow-badge" id="badge-f_stream">0.00 Mbps</span>
+                        </div>
+                        <div class="flow-row-slider">
+                            <input type="range" class="range-input" id="slider-f_stream" min="0" max="80" step="0.1" value="0" oninput="onSliderChange()">
+                        </div>
+                        <div class="flow-row-meta">
+                            <span class="sla-spec" id="sla-f_stream">SLA: Max 20% Cap (Meter #4)</span>
+                            <span class="flow-alloc-text mono" id="alloc-f_stream">0.00 Mbps</span>
+                        </div>
+                    </div>
+
+                    <!-- Flow 5: Bulk & File Sync -->
+                    <div class="flow-row">
+                        <div class="flow-row-header">
+                            <div class="flow-name-group">
+                                <span class="flow-bullet col-red"></span>
+                                <span class="flow-title" id="title-f_bulk">Bulk &amp; File Sync</span>
+                                <span class="flow-meta-pill" id="pill-f_bulk">TCP/UDP &bull; W: 0.5</span>
+                            </div>
+                            <span class="flow-badge" id="badge-f_bulk">0.00 Mbps</span>
+                        </div>
+                        <div class="flow-row-slider">
+                            <input type="range" class="range-input" id="slider-f_bulk" min="0" max="80" step="0.1" value="0" oninput="onSliderChange()">
+                        </div>
+                        <div class="flow-row-meta">
+                            <span class="sla-spec" id="sla-f_bulk">SLA: Max 10% Cap (Meter #5)</span>
+                            <span class="flow-alloc-text mono" id="alloc-f_bulk">0.0 Mbps</span>
+                        </div>
+                    </div>
+
+                </div>
+            </section>
+        </div>
+
+        <!-- LOWER INSPECTOR -->
+        <section class="card-panel inspector-section">
+            <div class="tab-header-row">
+                <div class="tab-list">
+                    <button class="tab-item active" onclick="openTab('tab-flows')">
+                        OpenFlow 1.3 Flow Entries &amp; Meter Bands
+                    </button>
+                    <button class="tab-item" onclick="openTab('tab-math')">
+                        Linear Programming Formulation &amp; Decision Vector
+                    </button>
+                    <button class="tab-item" onclick="openTab('tab-evaluation')">
+                        Empirical Evaluation Results
+                    </button>
+                    <button class="tab-item" onclick="openTab('tab-system')">
+                        OpenFlow 1.3 Meter Table &amp; Switch Buffers
+                    </button>
+                </div>
+            </div>
+
+            <div class="tab-contents">
+                
+                <!-- TAB 1: FLOWS -->
+                <div id="tab-flows" class="tab-pane active">
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Match Criteria</th>
+                                    <th>Priority</th>
+                                    <th>Instructions &amp; Queue</th>
+                                    <th>Meter Band</th>
+                                    <th>Rate Limit</th>
+                                    <th>Counters</th>
+                                    <th>Policy State</th>
+                                </tr>
+                            </thead>
+                            <tbody id="flow-table-body">
+                                <!-- Populated by JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- TAB 2: MATH MODEL -->
+                <div id="tab-math" class="tab-pane">
+                    <div class="math-grid">
+                        <div class="math-box">
+                            <h3 class="math-title">Objective Function (Utility Maximization)</h3>
+                            <pre class="math-code">Maximize Z = &sum; ( w_i &times; b_i )</pre>
+                            <p class="math-note">
+                                Weights: Academic LMS = 5.0, Virtual Lecture = 4.5, MIS Portal = 3.0, 
+                                Streaming = 1.0, Bulk Transfers = 0.5.
+                            </p>
+                        </div>
+
+                        <div class="math-box">
+                            <h3 class="math-title">System Constraints</h3>
+                            <ul class="math-list">
+                                <li><strong>Aggregate Capacity:</strong> &sum; b_i &le; 100.0 Mbps (Physical Interface Limit)</li>
+                                <li><strong>Academic Floor SLA:</strong> b_LMS &ge; 25.0 Mbps, b_Video &ge; 20.0 Mbps, b_MIS &ge; 15.0 Mbps</li>
+                                <li><strong>Congestion Throttling:</strong> b_Stream &le; 20.0 Mbps, b_Bulk &le; 10.0 Mbps (during contention)</li>
+                                <li><strong>Bounds &amp; Non-Negativity:</strong> 0 &le; b_i &le; d_i for all flows</li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="solver-output-box">
+                        <div class="solver-output-header">SciPy HiGHS Solver &amp; OpenFlow 1.3 Control Channel Log</div>
+                        <pre id="lp-matrix-debug" class="solver-log-pre"></pre>
+                    </div>
+                </div>
+
+                <!-- TAB 3: EVALUATION -->
+                <div id="tab-evaluation" class="tab-pane">
+                    <div id="benchmark-results-container">
+                        <div class="empty-state">
+                            <p>Click <strong>"Run Batch Evaluation (50 Trials)"</strong> in the top header to execute the paired statistical comparison.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 4: LIVE METER TABLE & SWITCH QUEUE BUFFERS -->
+                <div id="tab-system" class="tab-pane">
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Meter ID</th>
+                                    <th>Flow Class</th>
+                                    <th>Band Type</th>
+                                    <th>Configured Rate</th>
+                                    <th>Burst Size</th>
+                                    <th>Packets Policed</th>
+                                    <th>Meter Drops</th>
+                                </tr>
+                            </thead>
+                            <tbody id="meter-table-body">
+                                <!-- Populated dynamically by JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+    </main>
+
+    <!-- BATCH EVALUATION MODAL -->
+    <div id="benchmarkModal" class="modal-backdrop">
+        <div class="modal-container">
+            <div class="modal-header">
+                <div>
+                    <h3 class="modal-title">Batch Evaluation Report (50 Paired Packet-Switching Trials)</h3>
+                    <span class="modal-subtitle">Empirical performance comparison: Traditional FIFO vs OpenFlow SDN + LP</span>
+                </div>
+                <button class="btn-close" onclick="closeBenchmarkModal()">&times;</button>
+            </div>
+            <div class="modal-body" id="benchmark-modal-body">
+                <!-- Populated by JS -->
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="window.print()">Print / Export</button>
+                <button class="btn btn-primary" onclick="closeBenchmarkModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/main.js"></script>
+</body>
+</html>

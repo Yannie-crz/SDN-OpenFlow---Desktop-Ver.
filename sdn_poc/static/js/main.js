@@ -1,0 +1,1782 @@
+/**
+ * Campus SDN Controller Console
+ * Data Plane Telemetry & OpenFlow Flow Orchestrator
+ * JavaScript Engine: main.js
+ */
+
+let currentMode = "SDN_LP";
+let currentTrafficSource = "LIVE_HOST";
+let currentLinkCapacity = 10.0;
+let stateVersion = 0;
+let latestLiveHost = null;
+let telemetryData = null;
+let currentDemands = {
+    f_lms: 0.0,
+    f_video: 0.0,
+    f_admin: 0.0,
+    f_stream: 0.0,
+    f_bulk: 0.0
+};
+let sliderDebounceTimer = null;
+let pollTimer = null;
+
+// Canvas Topology Setup
+const canvas = document.getElementById("topologyCanvas");
+const ctx = canvas.getContext("2d");
+
+// Precise layout coordinates (760 x 380 canvas)
+const nodes = {
+    gw: { id: "gw", name: "Gateway", sub: "192.168.254.254", type: "gateway", x: 75, y: 190, color: "#64748b" },
+    s1_core: { id: "s1_core", name: "Switch s1", sub: "Core DPID 1", type: "switch", x: 235, y: 190, color: "#2563eb" },
+    s2_acad: { id: "s2_acad", name: "Switch s2", sub: "Priority", type: "switch", x: 430, y: 95, color: "#059669" },
+    s3_admn: { id: "s3_admn", name: "Switch s3", sub: "Services", type: "switch", x: 430, y: 190, color: "#2563eb" },
+    s4_dorm: { id: "s4_dorm", name: "Switch s4", sub: "Clients", type: "switch", x: 430, y: 285, color: "#d97706" },
+    h_lms: { id: "h_lms", name: "Web & Cloud", sub: "192.168.254.108", type: "host", x: 650, y: 70, color: "#059669", fid: "f_lms" },
+    h_video: { id: "h_video", name: "Video/VoIP", sub: "192.168.254.100", type: "host", x: 650, y: 130, color: "#0284c7", fid: "f_video" },
+    h_admin: { id: "h_admin", name: "Workstation", sub: "192.168.254.102", type: "host", x: 650, y: 190, color: "#2563eb", fid: "f_admin" },
+    h_stream: { id: "h_stream", name: "HD Stream", sub: "192.168.254.103", type: "host", x: 650, y: 250, color: "#d97706", fid: "f_stream" },
+    h_bulk: { id: "h_bulk", name: "Bulk Sync", sub: "192.168.254.104", type: "host", x: 650, y: 310, color: "#dc2626", fid: "f_bulk" }
+};
+
+const links = [
+    { from: "s1_core", to: "gw", label: "eth0 (100M Bottleneck)", isUplink: true },
+    { from: "s2_acad", to: "s1_core", label: "p1" },
+    { from: "s3_admn", to: "s1_core", label: "p2" },
+    { from: "s4_dorm", to: "s1_core", label: "p3" },
+    { from: "h_lms", to: "s2_acad", label: "eth1" },
+    { from: "h_video", to: "s2_acad", label: "eth2" },
+    { from: "h_admin", to: "s3_admn", label: "eth1" },
+    { from: "h_stream", to: "s4_dorm", label: "eth1" },
+    { from: "h_bulk", to: "s4_dorm", label: "eth2" }
+];
+
+// Rich Architectural & Telemetry Metadata for Hover Explanations
+const nodeMeta = {
+    gw: {
+        title: "Perimeter Gateway Router",
+        badge: "WAN Egress · 100 Mbps",
+        badgeClass: "badge-blue",
+        role: "Edge border router connecting campus core to the upstream ISP.",
+        specs: [
+            { label: "IP Address", val: "10.0.0.1" },
+            { label: "Interface", val: "eth0 (Core Uplink)" },
+            { label: "Bandwidth Cap", val: "100.0 Mbps Full Duplex" }
+        ],
+        note: "Physical link bottleneck of the campus infrastructure. Under FIFO during peak hours, unmanaged queues overflow here, causing packet dropping and buffer bloat across all departments."
+    },
+    s1_core: {
+        title: "Switch s1 (Aggregation Core)",
+        badge: "DPID: 0000000000000001",
+        badgeClass: "badge-blue",
+        role: "Central Open vSwitch (OVS) datapath running OpenFlow 1.3.",
+        specs: [
+            { label: "OpenFlow Spec", val: "v1.3 (OVS 2.17+)" },
+            { label: "Trunk Ports", val: "p1 (Acad), p2 (Admin), p3 (Dorm)" },
+            { label: "Egress Port", val: "eth0 -> Gateway" }
+        ],
+        note: "Orchestrates traffic prioritization. Under SDN-LP, dynamically enforces meter rate-limiting bands (OFPMeterMod) and hardware queue steering calculated by the SciPy HiGHS LP optimizer."
+    },
+    s2_acad: {
+        title: "Switch s2 (Academic Distribution)",
+        badge: "Academic Building VLAN",
+        badgeClass: "badge-green",
+        role: "Aggregates instructional, LMS examination, and lecture video traffic.",
+        specs: [
+            { label: "Subnet", val: "10.0.1.0/24" },
+            { label: "Uplink Port", val: "p1 -> Switch s1" },
+            { label: "Access Ports", val: "eth1 (LMS), eth2 (Zoom)" }
+        ],
+        note: "Classified under highest SLA priority (P5 LMS, P4 Zoom). Forwarded via dedicated hardware Queue 1 with guaranteed bandwidth reservation and zero packet loss."
+    },
+    s3_admn: {
+        title: "Switch s3 (Admin Distribution)",
+        badge: "Administrative VLAN",
+        badgeClass: "badge-blue",
+        role: "Aggregates campus registrar, student portal, and payroll servers.",
+        specs: [
+            { label: "Subnet", val: "10.0.2.0/24" },
+            { label: "Uplink Port", val: "p2 -> Switch s1" },
+            { label: "Access Ports", val: "eth1 (MIS Portal)" }
+        ],
+        note: "Handles essential institutional records (Priority 3). Guaranteed a minimum reserved bandwidth floor to prevent database session disconnects during peak loads."
+    },
+    s4_dorm: {
+        title: "Switch s4 (Student / Dorm Distribution)",
+        badge: "Student Residential VLAN",
+        badgeClass: "badge-amber",
+        role: "Aggregates dormitory WiFi, 4K streaming, and recreational downloads.",
+        specs: [
+            { label: "Subnet", val: "10.0.3.0/24" },
+            { label: "Uplink Port", val: "p3 -> Switch s1" },
+            { label: "Access Ports", val: "eth1 (Streaming), eth2 (Bulk/P2P)" }
+        ],
+        note: "Non-academic best-effort traffic. During congestion, the SDN LP optimizer dynamically installs drop meters here to throttle recreational usage and protect online exams."
+    },
+    h_lms: {
+        title: "LMS Server (Moodle / Canvas)",
+        badge: "P5 Highest SLA Floor",
+        badgeClass: "badge-green",
+        role: "Hosts online examinations, quiz submissions, and syllabus delivery.",
+        specs: [
+            { label: "IP Address", val: "10.0.1.15" },
+            { label: "Transport Port", val: "TCP 443 (HTTPS)" },
+            { label: "SLA Guarantee", val: "Loss: 0.0%, RTT < 50ms" }
+        ],
+        note: "Mission-critical academic service. Protected with a hard constraint bandwidth floor (b_i >= f_i) so high dorm usage never causes quiz submission timeouts."
+    },
+    h_video: {
+        title: "Zoom Node (Interactive Video)",
+        badge: "P4 High SLA Floor",
+        badgeClass: "badge-cyan",
+        role: "Real-time lecture video conferencing and interactive classrooms.",
+        specs: [
+            { label: "IP Address", val: "10.0.1.25" },
+            { label: "Transport Port", val: "UDP 8801-8810" },
+            { label: "SLA Guarantee", val: "Jitter < 20ms, Loss < 1.0%" }
+        ],
+        note: "Interactive video requires bounded latency and minimum jitter. Under SDN-LP, bandwidth is reserved ahead of recreational dorm streaming."
+    },
+    h_admin: {
+        title: "MIS Portal (Campus ERP)",
+        badge: "P3 Medium SLA",
+        badgeClass: "badge-blue",
+        role: "Administrative database, student registration, and grading portals.",
+        specs: [
+            { label: "IP Address", val: "10.0.2.10" },
+            { label: "Transport Port", val: "TCP 8443 / 3306" },
+            { label: "SLA Guarantee", val: "Guaranteed Floor (15 Mbps)" }
+        ],
+        note: "Enterprise transactional workload. Priority 3 weight ensures enrollment and payment transactions complete without connection reset errors."
+    },
+    h_stream: {
+        title: "Streaming Video (4K / YouTube)",
+        badge: "P1 Best-Effort",
+        badgeClass: "badge-amber",
+        role: "Entertainment video playback and social media streaming in dorms.",
+        specs: [
+            { label: "IP Address", val: "10.0.3.50" },
+            { label: "Transport Port", val: "TCP 443 / QUIC" },
+            { label: "Service Class", val: "Elastic / Adaptive Rate" }
+        ],
+        note: "Adaptive streaming tolerates buffering. Throttled during exam peak periods so academic LMS and Zoom streams maintain peak SLA."
+    },
+    h_bulk: {
+        title: "Bulk / P2P File Sharing",
+        badge: "P0.5 Scavenger",
+        badgeClass: "badge-red",
+        role: "Background torrents, system updates, and unmanaged file transfers.",
+        specs: [
+            { label: "IP Address", val: "10.0.3.80" },
+            { label: "Transport Port", val: "TCP/UDP Dynamic" },
+            { label: "Service Class", val: "Scavenger Class" }
+        ],
+        note: "Lowest priority traffic. First to be rate-limited by OpenFlow meter bands (OFPMeterMod) when aggregate ingress demand exceeds 100 Mbps capacity."
+    }
+};
+
+const linkMeta = {
+    "s1_core-gw": {
+        title: "Core WAN Uplink (Bottleneck)",
+        badge: "100.0 Mbps Capacity",
+        badgeClass: "badge-red",
+        specs: [
+            { label: "Link Capacity", val: "100.0 Mbps Full-Duplex" },
+            { label: "Switch Port", val: "Switch s1 eth0 -> GW" },
+            { label: "Contention Point", val: "Core Aggregation Egress" }
+        ],
+        note: "The primary optimization target. Under SDN-LP, the SciPy HiGHS solver dynamically allocates this 100 Mbps capacity according to flow priority weights."
+    },
+    "s2_acad-s1_core": {
+        title: "Academic Distribution Trunk",
+        badge: "Port p1 · High Priority",
+        badgeClass: "badge-green",
+        specs: [
+            { label: "Source Switch", val: "Switch s2 (Academic)" },
+            { label: "Ingress Port", val: "Switch s1 Port 1" }
+        ],
+        note: "Protected trunk line carrying LMS and Zoom traffic with guaranteed scheduling priority over student dorm traffic."
+    },
+    "s3_admn-s1_core": {
+        title: "Administrative Trunk",
+        badge: "Port p2 · Standard Priority",
+        badgeClass: "badge-blue",
+        specs: [
+            { label: "Source Switch", val: "Switch s3 (Admin)" },
+            { label: "Ingress Port", val: "Switch s1 Port 2" }
+        ],
+        note: "Carries enterprise data flows and MIS transactions with reserved bandwidth allocation."
+    },
+    "s4_dorm-s1_core": {
+        title: "Student Residential Trunk",
+        badge: "Port p3 · Rate-Controlled",
+        badgeClass: "badge-amber",
+        specs: [
+            { label: "Source Switch", val: "Switch s4 (Student)" },
+            { label: "Ingress Port", val: "Switch s1 Port 3" }
+        ],
+        note: "Subject to dynamic meter band throttling whenever total campus ingress demand exceeds 100 Mbps capacity."
+    },
+    "h_lms-s2_acad": {
+        title: "LMS Server Access Link",
+        badge: "Port eth1 · 100M Duplex",
+        badgeClass: "badge-green",
+        specs: [
+            { label: "Interface", val: "Switch s2 eth1" },
+            { label: "Flow ID", val: "f_lms (10.0.1.15)" }
+        ],
+        note: "Dedicated server link connecting Moodle / Canvas LMS to academic distribution."
+    },
+    "h_video-s2_acad": {
+        title: "Zoom Node Access Link",
+        badge: "Port eth2 · 100M Duplex",
+        badgeClass: "badge-cyan",
+        specs: [
+            { label: "Interface", val: "Switch s2 eth2" },
+            { label: "Flow ID", val: "f_video (10.0.1.25)" }
+        ],
+        note: "Interactive video conference feed connecting classroom Zoom systems to switch s2."
+    },
+    "h_admin-s3_admn": {
+        title: "MIS Portal Access Link",
+        badge: "Port eth1 · 100M Duplex",
+        badgeClass: "badge-blue",
+        specs: [
+            { label: "Interface", val: "Switch s3 eth1" },
+            { label: "Flow ID", val: "f_admin (10.0.2.10)" }
+        ],
+        note: "Administrative server link handling student information and enterprise databases."
+    },
+    "h_stream-s4_dorm": {
+        title: "Streaming Access Link",
+        badge: "Port eth1 · 100M Duplex",
+        badgeClass: "badge-amber",
+        specs: [
+            { label: "Interface", val: "Switch s4 eth1" },
+            { label: "Flow ID", val: "f_stream (10.0.3.50)" }
+        ],
+        note: "Student residential link carrying streaming media traffic into switch s4."
+    },
+    "h_bulk-s4_dorm": {
+        title: "Bulk/P2P Access Link",
+        badge: "Port eth2 · 100M Duplex",
+        badgeClass: "badge-red",
+        specs: [
+            { label: "Interface", val: "Switch s4 eth2" },
+            { label: "Flow ID", val: "f_bulk (10.0.3.80)" }
+        ],
+        note: "Scavenger traffic link carrying large downloads and torrents into switch s4."
+    }
+};
+
+// Tooltip State & Helpers
+let hoveredEntity = null;
+
+function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const projX = x1 + t * dx;
+    const projY = y1 + t * dy;
+    return Math.hypot(px - projX, py - projY);
+}
+
+function getCanvasCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+        x: (e.clientX - rect.left) * scaleX,
+        y: (e.clientY - rect.top) * scaleY
+    };
+}
+
+function findHitNode(cx, cy) {
+    for (const [id, n] of Object.entries(nodes)) {
+        if (n.type === "switch" || n.type === "gateway") {
+            const w = n.type === "gateway" ? 56 : 52;
+            const h = 40;
+            if (Math.abs(cx - n.x) <= w / 2 + 3 && Math.abs(cy - n.y) <= h / 2 + 3) {
+                return { type: "node", id: id, node: n };
+            }
+        } else {
+            // Host: circle (r=8) + text label extending to x+120
+            if (cx >= n.x - 14 && cx <= n.x + 120 && Math.abs(cy - n.y) <= 16) {
+                return { type: "node", id: id, node: n };
+            }
+        }
+    }
+    return null;
+}
+
+function findHitLink(cx, cy) {
+    for (const l of links) {
+        const n1 = nodes[l.from];
+        const n2 = nodes[l.to];
+        if (!n1 || !n2) continue;
+        const d = distToSegment(cx, cy, n1.x, n1.y, n2.x, n2.y);
+        if (d <= 7) {
+            return { type: "link", link: l };
+        }
+    }
+    return null;
+}
+
+function positionTooltip(e) {
+    const tooltipEl = document.getElementById("topologyTooltip");
+    const section = document.querySelector(".topology-section");
+    if (!tooltipEl || !section) return;
+
+    const sRect = section.getBoundingClientRect();
+    let left = e.clientX - sRect.left + 16;
+    let top = e.clientY - sRect.top + 16;
+
+    const ttWidth = 295;
+    const ttHeight = 180;
+
+    if (left + ttWidth > sRect.width - 12) {
+        left = e.clientX - sRect.left - ttWidth - 14;
+    }
+    if (top + ttHeight > sRect.height - 10) {
+        top = Math.max(10, e.clientY - sRect.top - ttHeight - 10);
+    }
+
+    tooltipEl.style.left = `${Math.max(10, left)}px`;
+    tooltipEl.style.top = `${Math.max(10, top)}px`;
+}
+
+function showTooltip(e, html) {
+    const tooltipEl = document.getElementById("topologyTooltip");
+    if (!tooltipEl) return;
+    tooltipEl.innerHTML = html;
+    tooltipEl.classList.add("visible");
+    positionTooltip(e);
+}
+
+function hideTooltip() {
+    const tooltipEl = document.getElementById("topologyTooltip");
+    if (!tooltipEl) return;
+    tooltipEl.classList.remove("visible");
+}
+
+function generateTooltipHtml(hit) {
+    if (!hit) return "";
+
+    if (hit.type === "node") {
+        const n = hit.node;
+        const meta = nodeMeta[hit.id] || {
+            title: n.name,
+            badge: n.sub,
+            badgeClass: "badge-blue",
+            specs: [],
+            note: "Active OpenFlow network element."
+        };
+
+        let rowsHtml = "";
+        if (n.liveDevice && currentTrafficSource === "LIVE_HOST") {
+            const d = n.liveDevice;
+            rowsHtml += `<div class="tt-row"><span>Connected Device:</span><strong>${d.device_name || d.vendor}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Network Label:</span><strong>${d.hostname}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>IPv4 Address:</span><strong>${d.ip}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>MAC Address:</span><strong>${d.mac}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Ping Latency:</span><strong style="color:#059669;">ONLINE • ${d.rtt_ms} ms</strong></div>`;
+        } else if (n.id === "gw" && currentTrafficSource === "LIVE_HOST" && latestLiveHost) {
+            const wlan = latestLiveHost.wlan_info || {};
+            rowsHtml += `<div class="tt-row"><span>Gateway IP:</span><strong>${latestLiveHost.gateway_ip || '192.168.254.254'}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Wi-Fi SSID:</span><strong>${wlan.ssid || 'Local Wi-Fi'} (${wlan.radio_type || '802.11ax'})</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Bandwidth Cap:</span><strong>${currentLinkCapacity.toFixed(1)} Mbps Full Duplex</strong></div>`;
+        } else {
+            meta.specs.forEach(s => {
+                rowsHtml += `<div class="tt-row"><span>${s.label}:</span><strong>${s.val}</strong></div>`;
+            });
+        }
+
+        if (n.fid && currentDemands[n.fid] !== undefined) {
+            const dem = currentDemands[n.fid];
+            const fMetric = telemetryData && telemetryData.flow_metrics && telemetryData.flow_metrics[n.fid];
+            const alloc = fMetric ? fMetric.throughput : dem;
+            const loss = fMetric ? fMetric.loss_pct : 0.0;
+            const isFifo = currentMode === "TRADITIONAL_FIFO";
+
+            rowsHtml += `<div class="tt-row"><span>Live Ingress Demand:</span><strong>${dem.toFixed(2)} Mbps</strong></div>`;
+            if (isFifo) {
+                rowsHtml += `<div class="tt-row"><span>Delivered Rate:</span><strong style="color:${loss > 0 ? '#dc2626' : '#2563eb'}">${alloc.toFixed(2)} Mbps (${loss.toFixed(1)}% drop)</strong></div>`;
+            } else {
+                rowsHtml += `<div class="tt-row"><span>Delivered Rate:</span><strong style="color:#059669">${alloc.toFixed(2)} Mbps (100% SLA)</strong></div>`;
+            }
+        } else if (n.id === "gw" && telemetryData) {
+            rowsHtml += `<div class="tt-row"><span>Total Ingress Demand:</span><strong>${telemetryData.total_demand_mbps.toFixed(2)} Mbps</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Egress Throughput:</span><strong>${telemetryData.total_throughput_mbps.toFixed(2)} / ${currentLinkCapacity.toFixed(1)} Mbps</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Link Utilization:</span><strong>${telemetryData.link_utilization_pct.toFixed(1)}%</strong></div>`;
+        } else if (n.id === "s1_core") {
+            const isFifo = currentMode === "TRADITIONAL_FIFO";
+            rowsHtml += `<div class="tt-row"><span>Active Orchestration:</span><strong>${isFifo ? 'Traditional Drop-Tail FIFO' : 'OpenFlow 1.3 + HiGHS LP'}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Bottleneck State:</span><strong style="color:${telemetryData && telemetryData.is_congested ? (isFifo ? '#dc2626' : '#2563eb') : '#059669'}">${telemetryData && telemetryData.is_congested ? (isFifo ? 'Tail Drop Discarding' : 'Linear Programming Active') : 'Normal Load (Conforming)'}</strong></div>`;
+        }
+
+        return `
+            <div class="tt-header">
+                <span class="tt-title">${meta.title}</span>
+                <span class="tt-badge ${meta.badgeClass}">${meta.badge}</span>
+            </div>
+            ${rowsHtml}
+            <div class="tt-desc">${meta.note}</div>
+        `;
+    }
+
+    if (hit.type === "link") {
+        const l = hit.link;
+        const key1 = `${l.from}-${l.to}`;
+        const key2 = `${l.to}-${l.from}`;
+        const meta = linkMeta[key1] || linkMeta[key2] || {
+            title: `Link: ${l.from} -> ${l.to}`,
+            badge: l.label || "Internal Link",
+            badgeClass: "badge-blue",
+            specs: [
+                { label: "Endpoints", val: `${l.from} <-> ${l.to}` }
+            ],
+            note: "Campus internal datapath link."
+        };
+
+        let rowsHtml = "";
+        meta.specs.forEach(s => {
+            rowsHtml += `<div class="tt-row"><span>${s.label}:</span><strong>${s.val}</strong></div>`;
+        });
+
+        if (l.isUplink && telemetryData) {
+            rowsHtml += `<div class="tt-row"><span>Current Throughput:</span><strong>${telemetryData.total_throughput_mbps.toFixed(1)} / 100.0 Mbps</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Congestion State:</span><strong style="color:${telemetryData.is_congested ? (currentMode === 'SDN_LP' ? '#2563eb' : '#dc2626') : '#059669'}">${telemetryData.is_congested ? (currentMode === 'SDN_LP' ? 'Prioritized LP Sharing' : 'Contention Drop-Tail') : 'Within Capacity'}</strong></div>`;
+        }
+
+        return `
+            <div class="tt-header">
+                <span class="tt-title">${meta.title}</span>
+                <span class="tt-badge ${meta.badgeClass}">${meta.badge}</span>
+            </div>
+            ${rowsHtml}
+            <div class="tt-desc">${meta.note}</div>
+        `;
+    }
+
+    return "";
+}
+
+function onCanvasMouseMove(e) {
+    const coords = getCanvasCoords(e);
+    const hitNode = findHitNode(coords.x, coords.y);
+    const hitLink = hitNode ? null : findHitLink(coords.x, coords.y);
+    const hit = hitNode || hitLink;
+
+    if (hit) {
+        hoveredEntity = hit;
+        canvas.style.cursor = "pointer";
+        const html = generateTooltipHtml(hit);
+        showTooltip(e, html);
+    } else {
+        if (hoveredEntity) {
+            hoveredEntity = null;
+            canvas.style.cursor = "default";
+            hideTooltip();
+        }
+    }
+}
+
+function onCanvasMouseLeave() {
+    hoveredEntity = null;
+    canvas.style.cursor = "default";
+    hideTooltip();
+}
+
+let particles = [];
+const NUM_PARTICLES = 40;
+
+function createParticle(flowId, color, pathNodes) {
+    return {
+        flowId: flowId,
+        color: color,
+        path: pathNodes,
+        pathIndex: 0,
+        progress: 0,
+        speed: 0.012 + Math.random() * 0.006,
+        dropped: false,
+        dropAlpha: 1.0
+    };
+}
+
+function initParticles() {
+    particles = [];
+    const flowPaths = {
+        "f_lms": ["h_lms", "s2_acad", "s1_core", "gw"],
+        "f_video": ["h_video", "s2_acad", "s1_core", "gw"],
+        "f_admin": ["h_admin", "s3_admn", "s1_core", "gw"],
+        "f_stream": ["h_stream", "s4_dorm", "s1_core", "gw"],
+        "f_bulk": ["h_bulk", "s4_dorm", "s1_core", "gw"]
+    };
+    const flowColors = {
+        "f_lms": "#059669",
+        "f_video": "#0284c7",
+        "f_admin": "#2563eb",
+        "f_stream": "#d97706",
+        "f_bulk": "#dc2626"
+    };
+
+    for (let i = 0; i < NUM_PARTICLES; i++) {
+        const fkeys = Object.keys(flowPaths);
+        const randKey = fkeys[Math.floor(Math.random() * fkeys.length)];
+        const p = createParticle(randKey, flowColors[randKey], flowPaths[randKey]);
+        p.progress = Math.random();
+        p.pathIndex = Math.floor(Math.random() * (p.path.length - 1));
+        particles.push(p);
+    }
+}
+
+function renderTopology() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const isFifo = currentMode === "TRADITIONAL_FIFO";
+    const totalDem = Object.values(currentDemands).reduce((a, b) => a + b, 0);
+    const isCongested = totalDem > currentLinkCapacity;
+
+    // 1. Draw Links
+    links.forEach(l => {
+        const n1 = nodes[l.from];
+        const n2 = nodes[l.to];
+        ctx.beginPath();
+        ctx.moveTo(n1.x, n1.y);
+        ctx.lineTo(n2.x, n2.y);
+
+        const isHoveredLink = hoveredEntity && hoveredEntity.type === "link" && hoveredEntity.link === l;
+
+        if (isHoveredLink) {
+            ctx.lineWidth = l.isUplink ? 5 : 3.5;
+            ctx.strokeStyle = "#0284c7";
+        } else if (l.isUplink) {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = (isFifo && isCongested) ? "#dc2626" : "#2563eb";
+        } else {
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "#cbd5e1";
+        }
+        ctx.stroke();
+
+        // Small port label
+        if (l.label && !l.isUplink) {
+            const midX = (n1.x + n2.x) / 2;
+            const midY = (n1.y + n2.y) / 2;
+            ctx.font = "9px 'JetBrains Mono', monospace";
+            ctx.fillStyle = isHoveredLink ? "#0284c7" : "#64748b";
+            ctx.fillText(l.label, midX + 3, midY - 3);
+        }
+    });
+
+    // 2. Animate and Draw Flow Packets
+    particles.forEach(p => {
+        const fromNode = nodes[p.path[p.pathIndex]];
+        const toNode = nodes[p.path[p.pathIndex + 1]];
+
+        if (!fromNode || !toNode) {
+            p.pathIndex = 0;
+            p.progress = 0;
+            p.dropped = false;
+            p.dropAlpha = 1.0;
+            return;
+        }
+
+        p.progress += p.speed;
+
+        // Live data-plane driven packet drop visualization at Switch s1 / s4
+        if (p.pathIndex === 1 && !p.dropped && telemetryData && telemetryData.flow_metrics) {
+            const fm = telemetryData.flow_metrics[p.flowId];
+            const dropProb = fm ? (fm.loss_pct / 100.0) * 0.25 : 0.0;
+            if (dropProb > 0 && Math.random() < dropProb) {
+                p.dropped = true;
+            }
+        }
+
+        if (p.dropped) {
+            const currX = fromNode.x + (toNode.x - fromNode.x) * p.progress;
+            const currY = fromNode.y + (toNode.y - fromNode.y) * p.progress;
+
+            // Simple small red dot fading out (clean, non-cartoonish)
+            ctx.beginPath();
+            ctx.arc(currX, currY, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(239, 68, 68, ${p.dropAlpha})`;
+            ctx.fill();
+
+            p.dropAlpha -= 0.05;
+            if (p.dropAlpha <= 0) {
+                p.pathIndex = 0;
+                p.progress = 0;
+                p.dropped = false;
+                p.dropAlpha = 1.0;
+            }
+            return;
+        }
+
+        if (p.progress >= 1.0) {
+            p.progress = 0;
+            p.pathIndex++;
+            if (p.pathIndex >= p.path.length - 1) {
+                p.pathIndex = 0;
+            }
+        }
+
+        const currX = fromNode.x + (toNode.x - fromNode.x) * p.progress;
+        const currY = fromNode.y + (toNode.y - fromNode.y) * p.progress;
+
+        ctx.beginPath();
+        ctx.arc(currX, currY, 3, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+    });
+
+    // 3. Draw Nodes
+    Object.values(nodes).forEach(n => {
+        ctx.beginPath();
+        if (n.type === "switch") {
+            // Enterprise switch symbol (clean light box with subtle border)
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "#94a3b8";
+            ctx.lineWidth = 1.5;
+            drawRoundRect(ctx, n.x - 24, n.y - 18, 48, 36, 4, true, true);
+
+            ctx.fillStyle = "#0f172a";
+            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(n.name, n.x, n.y - 1);
+
+            ctx.fillStyle = "#64748b";
+            ctx.font = "9px 'JetBrains Mono', monospace";
+            ctx.fillText(n.sub, n.x, n.y + 11);
+        } else if (n.type === "gateway") {
+            // Gateway node
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "#0284c7";
+            ctx.lineWidth = 1.5;
+            drawRoundRect(ctx, n.x - 26, n.y - 18, 52, 36, 4, true, true);
+
+            ctx.fillStyle = "#0f172a";
+            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(n.name, n.x, n.y - 1);
+
+            ctx.fillStyle = "#0284c7";
+            ctx.font = "9px 'JetBrains Mono', monospace";
+            ctx.fillText(`${currentLinkCapacity.toFixed(0)} Mbps`, n.x, n.y + 11);
+        } else {
+            // Host endpoint
+            ctx.arc(n.x, n.y, 8, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = n.color;
+            ctx.lineWidth = 2;
+            ctx.fill();
+            ctx.stroke();
+
+            // Host text
+            ctx.fillStyle = "#0f172a";
+            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.textAlign = "left";
+            ctx.fillText(n.name, n.x + 14, n.y - 1);
+
+            ctx.fillStyle = "#64748b";
+            ctx.font = "9px 'JetBrains Mono', monospace";
+            ctx.fillText(n.sub, n.x + 14, n.y + 10);
+        }
+
+        // Highlight ring on hovered node
+        if (hoveredEntity && hoveredEntity.type === "node" && hoveredEntity.id === n.id) {
+            ctx.save();
+            ctx.strokeStyle = "#0284c7";
+            ctx.lineWidth = 2.5;
+            if (n.type === "switch") {
+                drawRoundRect(ctx, n.x - 27, n.y - 21, 54, 42, 6, false, true);
+            } else if (n.type === "gateway") {
+                drawRoundRect(ctx, n.x - 29, n.y - 21, 58, 42, 6, false, true);
+            } else {
+                ctx.beginPath();
+                ctx.arc(n.x, n.y, 12, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+    });
+
+    requestAnimationFrame(renderTopology);
+}
+
+function drawRoundRect(ctx, x, y, width, height, radius, fill, stroke) {
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + width - radius, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+    ctx.lineTo(x + width, y + height - radius);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+    ctx.lineTo(x + radius, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+}
+
+// Telemetry Polling & Sync
+let isFetching = false;
+
+function applyStatusPayload(data) {
+    if (!data || !data.success) return;
+    if (data.telemetry) telemetryData = data.telemetry;
+    if (data.mode) currentMode = data.mode;
+    if (data.traffic_source) currentTrafficSource = data.traffic_source;
+    if (data.live_host) latestLiveHost = data.live_host;
+    if (data.link_capacity_mbps) {
+        currentLinkCapacity = data.link_capacity_mbps;
+    } else if (data.telemetry && data.telemetry.link_capacity_mbps) {
+        currentLinkCapacity = data.telemetry.link_capacity_mbps;
+    }
+    if (data.demands) currentDemands = data.demands;
+    updateDashboard(data);
+}
+
+async function fetchStatus(force = false) {
+    if (isFetching && !force) return;
+    isFetching = true;
+    const reqVersion = stateVersion;
+    try {
+        const res = await fetch("/api/status");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        // Only apply background poll if no user interaction happened while poll was in flight
+        if (force || reqVersion === stateVersion) {
+            applyStatusPayload(data);
+        }
+    } catch (err) {
+        console.error("Telemetry sync error:", err);
+    } finally {
+        isFetching = false;
+    }
+}
+
+function updateDashboard(data) {
+    const t = data.telemetry;
+    const isFifo = data.mode === "TRADITIONAL_FIFO";
+
+    // 1. Policy Toggle Sync
+    const descText = document.getElementById("policy-desc-text");
+    const fifoBtn = document.getElementById("mode-fifo-btn");
+    const sdnBtn = document.getElementById("mode-sdn-btn");
+
+    if (isFifo) {
+        if (descText) {
+            descText.textContent = "Legacy Drop-Tail FIFO";
+            descText.title = "Unmanaged single-queue drop-tail FIFO (unprioritized contention)";
+        }
+        if (fifoBtn) fifoBtn.classList.add("active");
+        if (sdnBtn) sdnBtn.classList.remove("active");
+    } else {
+        if (descText) {
+            descText.textContent = "OpenFlow 1.3 + HiGHS LP";
+            descText.title = "Centralized OpenFlow 1.3 flow matching with dynamic Linear Programming bandwidth optimization";
+        }
+        if (sdnBtn) sdnBtn.classList.add("active");
+        if (fifoBtn) fifoBtn.classList.remove("active");
+    }
+
+    // 2. Metrics Cards
+    const valLat = document.getElementById("val-latency");
+    const tagLat = document.getElementById("tag-latency");
+    const subLat = document.getElementById("sub-latency");
+
+    const valLoss = document.getElementById("val-loss");
+    const tagLoss = document.getElementById("tag-loss");
+    const subLoss = document.getElementById("sub-loss");
+
+    valLat.textContent = t.avg_acad_latency_ms.toFixed(1);
+    valLoss.textContent = t.avg_acad_loss_pct.toFixed(1);
+
+    const dp = data.dataplane_stats || {};
+    const lmsJitter = (t.flow_metrics && t.flow_metrics.f_lms) ? t.flow_metrics.f_lms.jitter_ms : 0.0;
+    const bufKb = dp.fifo_buffer_occupancy_kb !== undefined ? dp.fifo_buffer_occupancy_kb : 0.0;
+    const bufPct = dp.fifo_buffer_pct !== undefined ? dp.fifo_buffer_pct : 0.0;
+
+    if (isFifo && t.is_congested) {
+        tagLat.className = "status-tag degraded";
+        tagLat.textContent = "Buffer Bloat";
+        subLat.textContent = `Switch queue: ${bufKb} KB (${bufPct}%) • Jitter: ${lmsJitter} ms`;
+
+        tagLoss.className = "status-tag degraded";
+        tagLoss.textContent = `${t.avg_acad_loss_pct.toFixed(1)}% Loss`;
+        subLoss.textContent = `Dropped: ${(dp.total_dropped_packets || 0).toLocaleString()} pkts (FIFO overflow)`;
+    } else {
+        tagLat.className = "status-tag";
+        tagLat.textContent = "Conforming";
+        subLat.textContent = `Switch queue: ${bufKb} KB (${bufPct}%) • Jitter: ${lmsJitter} ms`;
+
+        tagLoss.className = "status-tag";
+        tagLoss.textContent = `${t.avg_acad_loss_pct.toFixed(2)}%`;
+        subLoss.textContent = `Delivered: ${(dp.total_rx_packets || 0).toLocaleString()} pkts via Priority Queues`;
+    }
+
+    // Utilization & Dynamic Link Capacity
+    const cap = t.link_capacity_mbps || currentLinkCapacity;
+    document.getElementById("val-util").textContent = t.total_throughput_mbps.toFixed(2);
+    document.getElementById("tag-util").textContent = `${cap.toFixed(1)} Mbps Cap`;
+    document.getElementById("bar-util").style.width = `${Math.min(100, t.link_utilization_pct)}%`;
+    document.getElementById("sub-util").textContent = `Uplink load: ${t.link_utilization_pct}% • Ingress demand: ${t.total_demand_mbps.toFixed(2)} Mbps`;
+
+    const hdrCap = document.getElementById("header-cap-badge");
+    if (hdrCap) hdrCap.textContent = `Uplink Cap: ${cap.toFixed(1)} Mbps`;
+    const allocTitle = document.getElementById("alloc-box-title");
+    if (allocTitle) allocTitle.textContent = `Core Uplink Bandwidth Allocation (${cap.toFixed(1)} Mbps Egress Capacity):`;
+
+    // Sync sliders, max ranges & badges dynamically
+    const baseMaxMap = { f_lms: 50, f_video: 50, f_admin: 30, f_stream: 80, f_bulk: 80 };
+    const capScale = Math.max(0.05, cap / 100.0);
+    for (const [fid, baseMax] of Object.entries(baseMaxMap)) {
+        const slider = document.getElementById(`slider-${fid}`);
+        if (slider) {
+            const curVal = (data.demands && data.demands[fid]) ? data.demands[fid] : 0;
+            slider.max = Math.max(baseMax * capScale, curVal * 1.25).toFixed(1);
+        }
+    }
+
+    const capSel = document.getElementById("capacity-select");
+    if (capSel && String(Math.round(cap)) !== capSel.value) {
+        capSel.value = String(Math.round(cap));
+    }
+
+    const modeLbl = document.getElementById("controls-mode-label");
+    const srcSub = document.getElementById("traffic-source-sub");
+    const scenSel = document.getElementById("scenario-select");
+    if (data.traffic_source === "LIVE_HOST") {
+        if (modeLbl) {
+            modeLbl.textContent = "Live PC Sync";
+            modeLbl.style.color = "#059669";
+        }
+        if (srcSub) srcSub.textContent = "Auto-tracking live Wi-Fi & processes";
+        if (scenSel && scenSel.value !== "live_host") scenSel.value = "live_host";
+    } else {
+        if (modeLbl) {
+            modeLbl.textContent = "Manual / Preset";
+            modeLbl.style.color = "#0284c7";
+        }
+        if (srcSub) srcSub.textContent = "Manual / preset demand override active";
+    }
+
+    for (const [fid, val] of Object.entries(data.demands || {})) {
+        const slider = document.getElementById(`slider-${fid}`);
+        const badge = document.getElementById(`badge-${fid}`);
+        if (slider && document.activeElement !== slider) {
+            slider.value = Math.min(parseFloat(slider.max), val);
+        }
+        if (badge) badge.textContent = `${val.toFixed(2)} Mbps`;
+    }
+
+    // LP Solver
+    if (data.lp_result) {
+        document.getElementById("val-solver").textContent = data.lp_result.solve_time_ms.toFixed(1);
+        document.getElementById("val-objective").textContent = data.lp_result.objective_value.toFixed(1);
+    }
+
+    // 3. Allocation Bar
+    updateAllocationBar(data.lp_result);
+
+    // 4. Flow Allocation Tags & Scaled SLA Descriptions
+    if (data.lp_result && data.lp_result.flows) {
+        data.lp_result.flows.forEach(fl => {
+            const allocEl = document.getElementById(`alloc-${fl.flow_id}`);
+            if (allocEl) {
+                if (isFifo) {
+                    const actualThroughput = t.flow_metrics[fl.flow_id] ? t.flow_metrics[fl.flow_id].throughput : fl.demand;
+                    const lossPct = t.flow_metrics[fl.flow_id] ? t.flow_metrics[fl.flow_id].loss_pct : 0.0;
+                    allocEl.textContent = `${actualThroughput.toFixed(2)} Mbps (${lossPct}% loss)`;
+                    allocEl.style.color = "#dc2626";
+                } else {
+                    allocEl.textContent = `${fl.allocated.toFixed(2)} Mbps (${fl.satisfaction_pct}%)`;
+                    allocEl.style.color = "#0284c7";
+                }
+            }
+            const slaEl = document.getElementById(`sla-${fl.flow_id}`);
+            if (slaEl) {
+                if (fl.category === "academic") {
+                    slaEl.textContent = `SLA: Min ${fl.min_guarantee.toFixed(1)} Mbps Floor (Queue 1)`;
+                } else if (fl.category === "admin") {
+                    slaEl.textContent = `SLA: Min ${fl.min_guarantee.toFixed(1)} Mbps Floor (Queue 2)`;
+                } else {
+                    const mNum = fl.flow_id === "f_stream" ? 4 : 5;
+                    slaEl.textContent = `SLA: Max ${fl.max_cap.toFixed(1)} Mbps Cap (Meter #${mNum})`;
+                }
+            }
+        });
+    }
+
+    // 5. OpenFlow Flow Table
+    updateFlowTable(data.flow_table, isFifo);
+
+    // 6. Math & OpenFlow Wire Protocol Debug Output
+    updateMathLog(data.lp_result, data.ofp_channel, data.dataplane_stats);
+
+    // 7. Live Host Wi-Fi & Active Windows Socket Table
+    updateLiveHostPanel(data.live_host, data.ofp_channel, isFifo);
+
+    // 8. Live OpenFlow 1.3 Meter Table & Switch Buffers
+    updateMeterTable(data.meter_table, isFifo);
+}
+
+function updateAllocationBar(lpResult) {
+    const bar = document.getElementById("segmentedBar");
+    bar.innerHTML = "";
+    if (!lpResult || !lpResult.flows) return;
+
+    const totalCap = lpResult.link_capacity_mbps;
+    let sumAlloc = 0;
+
+    lpResult.flows.forEach(fl => {
+        const alloc = fl.allocated;
+        sumAlloc += alloc;
+        const pct = (alloc / totalCap) * 100.0;
+        if (pct > 0) {
+            const seg = document.createElement("div");
+            seg.className = "alloc-segment";
+            seg.style.width = `${pct}%`;
+            seg.style.background = fl.color;
+            seg.title = `${fl.name}: ${alloc.toFixed(2)} Mbps (${pct.toFixed(1)}%)`;
+            if (pct >= 5.5) {
+                seg.textContent = alloc >= 1.0 ? `${alloc.toFixed(1)}M` : `${alloc.toFixed(2)}M`;
+            } else {
+                seg.textContent = "";
+            }
+
+            // Rich interactive tooltip on hover
+            seg.addEventListener("mouseenter", (e) => {
+                const dem = fl.demand;
+                const isAcad = fl.category === "academic" || fl.category === "admin";
+                const badgeClass = fl.priority_weight >= 4 ? "badge-green" : (fl.priority_weight >= 3 ? "badge-blue" : (fl.priority_weight >= 1 ? "badge-amber" : "badge-red"));
+                const hostKey = fl.flow_id.replace("f_", "h_");
+                const hostNote = nodeMeta[hostKey] ? nodeMeta[hostKey].note : "Dynamic LP slice allocation.";
+
+                const html = `
+                    <div class="tt-header">
+                        <span class="tt-title">${fl.name} Slice</span>
+                        <span class="tt-badge ${badgeClass}">${alloc.toFixed(1)} Mbps (${pct.toFixed(1)}%)</span>
+                    </div>
+                    <div class="tt-row"><span>Service Class:</span><strong>${fl.category.toUpperCase()} (Weight ${fl.priority_weight})</strong></div>
+                    <div class="tt-row"><span>Ingress Demand:</span><strong>${dem.toFixed(1)} Mbps</strong></div>
+                    <div class="tt-row"><span>Guaranteed Floor:</span><strong>${fl.min_guarantee.toFixed(1)} Mbps</strong></div>
+                    <div class="tt-row"><span>Satisfaction Rate:</span><strong style="color:${fl.satisfaction_pct === 100 ? '#059669' : '#d97706'}">${fl.satisfaction_pct.toFixed(1)}%</strong></div>
+                    <div class="tt-row"><span>Enforcement:</span><strong>${currentMode === "SDN_LP" ? (isAcad ? 'Dedicated Queue 1' : 'Meter Band Throttled') : 'FIFO Drop-Tail Contention'}</strong></div>
+                    <div class="tt-desc">${hostNote}</div>
+                `;
+                showTooltip(e, html);
+            });
+
+            seg.addEventListener("mousemove", (e) => {
+                positionTooltip(e);
+            });
+
+            seg.addEventListener("mouseleave", () => {
+                hideTooltip();
+            });
+
+            bar.appendChild(seg);
+        }
+    });
+
+    document.getElementById("alloc-stats-text").textContent = `Allocated: ${sumAlloc.toFixed(1)} / ${totalCap.toFixed(1)} Mbps`;
+}
+
+function updateFlowTable(flows, isFifo) {
+    const tbody = document.getElementById("flow-table-body");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (isFifo) {
+        const fifoEntry = (flows && flows[0]) ? flows[0] : { packets: 0, bytes_mb: 0 };
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+            <td><span class="tag-cell">dl_type=0x0800 (IPv4)</span></td>
+            <td><span class="mono">1</span></td>
+            <td>output:NORMAL (Default FIFO buffer)</td>
+            <td><span class="mono" style="color:#ef4444;">None (Unmetered)</span></td>
+            <td>Contention</td>
+            <td><span class="mono">Packets: ${fifoEntry.packets.toLocaleString()} • ${fifoEntry.bytes_mb.toFixed(2)} MB</span></td>
+            <td><span class="status-tag degraded">Tail Drop Active</span></td>
+        `;
+        tbody.appendChild(tr);
+        return;
+    }
+
+    if (!flows) return;
+
+    flows.forEach(f => {
+        const tr = document.createElement("tr");
+        const isAcademic = f.category === "academic" || f.category === "admin";
+        const stateTag = isAcademic
+            ? `<span class="status-tag">Conforming</span>`
+            : `<span class="status-tag neutral">Rate-Limited</span>`;
+        const rateMbps = (f.rate_mbps !== undefined) ? f.rate_mbps : (f.bytes_mb / 18.5);
+
+        tr.innerHTML = `
+            <td><span class="tag-cell">${f.match}</span></td>
+            <td><span class="mono" style="font-weight:600;">${f.priority}</span></td>
+            <td><span class="tag-cell">${f.action}</span></td>
+            <td><span class="mono">Meter #${f.meter_id}</span></td>
+            <td><span class="mono">${rateMbps.toFixed(1)} Mbps</span></td>
+            <td><span class="mono">Packets: ${f.packets.toLocaleString()} • ${f.bytes_mb.toFixed(2)} MB</span></td>
+            <td>${stateTag}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function updateMathLog(lpResult, ofpChannel, dpStats) {
+    const debugBox = document.getElementById("lp-matrix-debug");
+    if (!lpResult) return;
+
+    let log = `Solver Method     : ${lpResult.solver_method}\n`;
+    log += `Solve Execution   : ${lpResult.solve_time_ms} ms\n`;
+    log += `Optimal Utility   : Z* = ${lpResult.objective_value}\n`;
+    log += `Uplink Aggregate  : ${lpResult.total_allocated_mbps} / ${lpResult.link_capacity_mbps} Mbps\n`;
+    log += `Decision Vector b*:\n`;
+    if (lpResult.flows) {
+        lpResult.flows.forEach(fl => {
+            log += `  flow_id=${fl.flow_id.padEnd(8)} alloc=${fl.allocated.toFixed(1).padStart(5)} Mbps  (demand=${fl.demand.toFixed(1).padStart(5)}M, priority_weight=${fl.priority_weight})\n`;
+        });
+    }
+
+    if (dpStats) {
+        log += `\n--- Live UDP Socket Data Plane Telemetry ---\n`;
+        log += `Data Plane Engine : ${dpStats.engine}\n`;
+        log += `Switch s1 Socket  : 127.0.0.1:${dpStats.switch_udp_port} -> Gateway Socket 127.0.0.1:${dpStats.gateway_udp_port}\n`;
+        log += `Packet Counters   : Matched=${dpStats.total_matched_packets.toLocaleString()} | Delivered=${dpStats.total_rx_packets.toLocaleString()} | Dropped=${dpStats.total_dropped_packets.toLocaleString()}\n`;
+        log += `FIFO Buffer Depth : ${dpStats.fifo_buffer_occupancy_kb} / ${dpStats.fifo_buffer_capacity_kb} KB (${dpStats.fifo_buffer_pct}%)\n`;
+    }
+
+    if (ofpChannel && ofpChannel.recent_wire_log) {
+        log += `\n--- OpenFlow 1.3 TCP Control Channel (${ofpChannel.endpoint} | DPID ${ofpChannel.dpid}) ---\n`;
+        ofpChannel.recent_wire_log.slice(-6).forEach(entry => {
+            log += `  [${entry.timestamp}] ${entry.direction.padEnd(10)} ${entry.msg_type.padEnd(22)} xid=${String(entry.xid).padEnd(4)} (${entry.length}B) ${entry.summary}\n`;
+        });
+    }
+
+    debugBox.textContent = log;
+}
+
+// Mode Switching
+async function switchMode(mode) {
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_mode", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: mode })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error setting mode:", err);
+    }
+}
+window.switchMode = switchMode;
+
+// Sliders (Debounced)
+function onSliderChange() {
+    stateVersion++;
+    clearTimeout(sliderDebounceTimer);
+
+    const flows = ["f_lms", "f_video", "f_admin", "f_stream", "f_bulk"];
+    const demands = {};
+    flows.forEach(fid => {
+        const val = parseFloat(document.getElementById(`slider-${fid}`).value) || 0.0;
+        demands[fid] = val;
+        document.getElementById(`badge-${fid}`).textContent = `${val.toFixed(2)} Mbps`;
+    });
+
+    currentDemands = demands;
+    currentTrafficSource = "MANUAL";
+
+    sliderDebounceTimer = setTimeout(async () => {
+        try {
+            const res = await fetch("/api/set_demands", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ demands: demands })
+            });
+            const data = await res.json();
+            applyStatusPayload(data);
+        } catch (err) {
+            console.error("Error setting demands:", err);
+        }
+    }, 120);
+}
+window.onSliderChange = onSliderChange;
+
+// Scenario Select Dropdown
+async function onScenarioSelectChange(scenarioName) {
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_scenario", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scenario: scenarioName })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error setting scenario:", err);
+    }
+}
+window.onScenarioSelectChange = onScenarioSelectChange;
+
+async function resetDemands() {
+    await syncFromHostTraffic();
+}
+window.resetDemands = resetDemands;
+
+async function onCapacitySelectChange(capVal) {
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_capacity", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ capacity_mbps: parseFloat(capVal) })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error setting link capacity:", err);
+    }
+}
+window.onCapacitySelectChange = onCapacitySelectChange;
+
+// Tab Switching
+function openTab(tabId) {
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+    document.querySelectorAll(".tab-item").forEach(b => b.classList.remove("active"));
+
+    const target = document.getElementById(tabId);
+    if (target) target.classList.add("active");
+
+    const clickedBtn = Array.from(document.querySelectorAll(".tab-item")).find(b => b.getAttribute("onclick").includes(tabId));
+    if (clickedBtn) clickedBtn.classList.add("active");
+}
+window.openTab = openTab;
+
+// 50-Trial Benchmark
+async function executeBenchmark() {
+    const modal = document.getElementById("benchmarkModal");
+    const modalBody = document.getElementById("benchmark-modal-body");
+    modalBody.innerHTML = `
+        <div class="empty-state">
+            <p>Executing 50 paired simulation iterations...</p>
+        </div>
+    `;
+    modal.classList.add("show");
+
+    try {
+        const res = await fetch("/api/run_benchmark", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ trials: 50 })
+        });
+        const data = await res.json();
+        if (data.success) {
+            renderBenchmarkResults(data.benchmark, modalBody);
+            // Also update tab
+            const tabContainer = document.getElementById("benchmark-results-container");
+            renderBenchmarkResults(data.benchmark, tabContainer);
+        }
+    } catch (err) {
+        modalBody.innerHTML = `<p style="color:#ef4444;">Error executing evaluation: ${err.message}</p>`;
+    }
+}
+window.executeBenchmark = executeBenchmark;
+
+function renderBenchmarkResults(b, targetEl) {
+    if (!targetEl) return;
+    const m = b.metrics;
+    targetEl.innerHTML = `
+        <div class="bench-metrics-row">
+            <div class="bench-metric-card">
+                <h4>LMS RTT Latency</h4>
+                <div class="bench-stat-val">${m.academic_lms_latency_ms.sdn_lp_controller}</div>
+                <div class="bench-stat-sub">FIFO Baseline: ${m.academic_lms_latency_ms.traditional_fifo}</div>
+                <div class="bench-stat-diff">&Delta; ${m.academic_lms_latency_ms.improvement}</div>
+            </div>
+
+            <div class="bench-metric-card">
+                <h4>Academic Packet Drop</h4>
+                <div class="bench-stat-val">${m.packet_loss_rate_pct.sdn_lp_controller}</div>
+                <div class="bench-stat-sub">FIFO Baseline: ${m.packet_loss_rate_pct.traditional_fifo}</div>
+                <div class="bench-stat-diff">&Delta; ${m.packet_loss_rate_pct.improvement}</div>
+            </div>
+
+            <div class="bench-metric-card">
+                <h4>Throughput Fulfillment</h4>
+                <div class="bench-stat-val">${m.allocated_throughput_mbps.sdn_lp_controller}</div>
+                <div class="bench-stat-sub">FIFO Baseline: ${m.allocated_throughput_mbps.traditional_fifo}</div>
+                <div class="bench-stat-diff">Guaranteed QoS Floor</div>
+            </div>
+        </div>
+
+        <div class="bench-summary-box">
+            <strong>Evaluation Summary (50 Trials):</strong>
+            <p style="margin-top: 4px;">${b.summary}</p>
+        </div>
+    `;
+}
+
+function closeBenchmarkModal() {
+    document.getElementById("benchmarkModal").classList.remove("show");
+}
+window.closeBenchmarkModal = closeBenchmarkModal;
+
+document.addEventListener("DOMContentLoaded", () => {
+    initParticles();
+    renderTopology();
+    fetchStatus();
+    pollTimer = setInterval(fetchStatus, 1500);
+
+    // Canvas Hover & Mobile Touch Listeners
+    canvas.addEventListener("mousemove", onCanvasMouseMove);
+    canvas.addEventListener("mouseleave", onCanvasMouseLeave);
+    canvas.addEventListener("touchstart", (e) => {
+        if (e.touches && e.touches.length > 0) {
+            const touch = e.touches[0];
+            onCanvasMouseMove({
+                clientX: touch.clientX,
+                clientY: touch.clientY
+            });
+        }
+    }, { passive: true });
+
+    const resetBtn = document.getElementById("btn-reset-demands");
+    if (resetBtn) {
+        resetBtn.addEventListener("click", syncFromHostTraffic);
+    }
+});
+
+
+// ============================================================================
+// LIVE HOST NETWORK MONITOR & REAL TCP PAYLOAD SHAPER FUNCTIONS
+// ============================================================================
+
+function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
+    if (!liveHost) return;
+
+    const nicNameEl = document.getElementById("live-nic-name");
+    const nicRateEl = document.getElementById("live-nic-rate");
+    const rttEl = document.getElementById("live-internet-rtt");
+    const ofpEl = document.getElementById("live-ofp-endpoint");
+    const subEl = document.getElementById("live-nic-subtitle");
+    const floodBtn = document.getElementById("btn-live-flood");
+    const countDevEl = document.getElementById("count-lan-devices");
+    const countSockEl = document.getElementById("count-pc-sockets");
+
+    const wlan = liveHost.wlan_info || {};
+    const ssid = wlan.ssid || "Wi-Fi";
+    const signalStr = wlan.signal ? ` • Signal ${wlan.signal}` : "";
+    const radioStr = wlan.radio_type ? ` (${wlan.radio_type})` : "";
+
+    if (nicNameEl) {
+        nicNameEl.textContent = `${ssid}: ${liveHost.nic_ipv4}${signalStr}`;
+    }
+    if (nicRateEl) {
+        if (liveHost.flood_active) {
+            nicRateEl.textContent = `${liveHost.flood_total_mbps.toFixed(1)}M TCP + ${liveHost.total_nic_mbps.toFixed(2)}M Wi-Fi`;
+            nicRateEl.style.color = "#0284c7";
+        } else {
+            nicRateEl.textContent = `${liveHost.total_nic_mbps.toFixed(2)} Mbps (${liveHost.packets_per_sec} pkt/s)`;
+            nicRateEl.style.color = "#0f172a";
+        }
+    }
+    if (rttEl) {
+        const gwStr = liveHost.gateway_ip ? `GW ${liveHost.gateway_ip} • ` : "";
+        rttEl.textContent = `${gwStr}WAN ${liveHost.internet_rtt_ms.toFixed(1)} ms`;
+    }
+    if (ofpEl && ofpChannel) {
+        ofpEl.textContent = `${ofpChannel.endpoint} (${ofpChannel.messages_exchanged} PDUs)`;
+    }
+
+    const lanDevices = liveHost.lan_devices || [];
+    if (countDevEl) countDevEl.textContent = lanDevices.length;
+    if (countSockEl) countSockEl.textContent = liveHost.active_connections_count || 0;
+
+    if (subEl) {
+        const desc = wlan.description || liveHost.nic_name;
+        const ch = wlan.channel ? ` • Ch ${wlan.channel}` : "";
+        subEl.textContent = `SSID: ${ssid}${radioStr}${ch} • ${desc} • ${lanDevices.length} Connected Devices on ${liveHost.gateway_ip || '192.168.254.254'}`;
+    }
+    if (floodBtn) {
+        if (liveHost.flood_active) {
+            floodBtn.textContent = "Stop TCP Flood";
+            floodBtn.style.background = "#dc2626";
+        } else {
+            floodBtn.textContent = "Start TCP Flood";
+            floodBtn.style.background = "";
+        }
+    }
+
+    // 1. Update Connected Wi-Fi / LAN Devices Table
+    const devTbody = document.getElementById("live-devices-body");
+    if (devTbody) {
+        devTbody.innerHTML = "";
+        if (lanDevices.length === 0) {
+            devTbody.innerHTML = `<tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">Scanning Wi-Fi subnet for devices... Click "Scan Wi-Fi" to probe.</td></tr>`;
+        } else {
+            lanDevices.forEach(d => {
+                const tr = document.createElement("tr");
+                const isBlocked = d.status === "BLOCKED" || d.flow_id === "BLOCK";
+                const tagColor = isBlocked ? "degraded" : (d.is_gateway ? "neutral" : "");
+                const statusText = isBlocked ? "BLOCKED • DROP" : `ONLINE • ${d.rtt_ms} ms`;
+                const devTitle = d.device_name || d.vendor;
+                const safeTitle = devTitle.replace(/'/g, "");
+                const editBtnHtml = (!d.is_gateway && !d.is_self)
+                    ? ` <button onclick="promptDeviceBrand('${d.mac}', '${d.ip}', '${safeTitle}')" style="border:none;background:none;color:#0284c7;cursor:pointer;font-size:10.5px;text-decoration:underline;padding:0 4px;" title="Set phone brand name (for phones hiding brand via Randomized MAC)">[Name]</button>`
+                    : "";
+
+                let qosCellHtml = "";
+                if (d.is_gateway) {
+                    qosCellHtml = `<span class="tag-cell">${d.qos_slice}</span>`;
+                } else {
+                    const curFlow = d.flow_id || "f_lms";
+                    const policyOpts = [
+                        { val: "f_lms", label: "Q1 • Priority Web (W:5.0)" },
+                        { val: "f_video", label: "Q1 • Video/VoIP (W:4.5)" },
+                        { val: "f_admin", label: "Q2 • Services (W:3.0)" },
+                        { val: "f_stream", label: "Meter #4 • Stream Cap (W:1.0)" },
+                        { val: "f_bulk", label: "Meter #5 • Bulk Cap (W:0.5)" },
+                        { val: "BLOCK", label: "OFPP_DROP • Block Device" }
+                    ];
+                    const optsHtml = policyOpts.map(o =>
+                        `<option value="${o.val}" ${o.val === curFlow ? "selected" : ""}>${o.label}</option>`
+                    ).join("");
+                    qosCellHtml = `
+                        <div style="display:flex;align-items:center;gap:4px;">
+                            <select onchange="onDevicePolicyChange('${d.ip}', this.value)" class="mono" style="font-size:10.5px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:4px;background:#f8fafc;color:${isBlocked ? '#dc2626' : '#0f172a'};max-width:145px;cursor:pointer;" title="Assign OpenFlow QoS Queue, Meter Cap, or Drop Rule to ${d.ip}">
+                                ${optsHtml}
+                            </select>
+                            <button onclick="runDeviceTransferTest('${d.ip}', '${curFlow}', '${safeTitle}')" class="btn-secondary" style="padding:2px 6px;font-size:10px;height:22px;white-space:nowrap;" title="Transmit a real 512 KB TCP payload shaped by ${d.ip}'s active OpenFlow policy">Test</button>
+                        </div>
+                    `;
+                }
+
+                tr.innerHTML = `
+                    <td>
+                        <strong>${devTitle}</strong>${editBtnHtml}
+                        <span class="mono" style="display:block;color:#64748b;font-size:10.5px;">${d.hostname}</span>
+                    </td>
+                    <td>
+                        <span class="mono" style="font-weight:600;color:#0f172a;">${d.ip}</span>
+                        <span class="mono" style="display:block;color:#64748b;font-size:10.5px;">${d.mac}</span>
+                    </td>
+                    <td><span class="status-tag ${tagColor}">${statusText}</span></td>
+                    <td>${qosCellHtml}</td>
+                `;
+                devTbody.appendChild(tr);
+            });
+        }
+    }
+
+    // 2. Dynamically map discovered Wi-Fi devices onto the Topology Canvas nodes & Slider pills when in LIVE_HOST mode
+    const presetLabels = {
+        h_lms: { name: "Web & Cloud", sub: "10.0.1.15", pill: "TCP 443 • W: 5.0" },
+        h_video: { name: "Video/VoIP", sub: "10.0.1.25", pill: "UDP 3478 • W: 4.5" },
+        h_admin: { name: "Workstation", sub: "10.0.2.10", pill: "TCP 8443 • W: 3.0" },
+        h_stream: { name: "HD Stream", sub: "10.0.3.50", pill: "TCP/QUIC • W: 1.0" },
+        h_bulk: { name: "Bulk Sync", sub: "10.0.3.80", pill: "TCP/UDP • W: 0.5" }
+    };
+    const flowKeys = ["f_lms", "f_video", "f_admin", "f_stream", "f_bulk"];
+    const weights = { f_lms: "5.0", f_video: "4.5", f_admin: "3.0", f_stream: "1.0", f_bulk: "0.5" };
+
+    if (currentTrafficSource === "LIVE_HOST" && lanDevices.length > 0) {
+        if (liveHost.gateway_ip) {
+            nodes.gw.sub = liveHost.gateway_ip;
+        }
+        const hostNodeKeys = ["h_lms", "h_video", "h_admin", "h_stream", "h_bulk"];
+        const nonGwDevices = lanDevices.filter(d => !d.is_gateway);
+        hostNodeKeys.forEach((hKey, idx) => {
+            const fid = flowKeys[idx];
+            const pillEl = document.getElementById(`pill-${fid}`);
+            if (idx < nonGwDevices.length) {
+                const dev = nonGwDevices[idx];
+                const lastOctet = dev.ip.split(".").pop();
+                const label = dev.is_self ? `This PC (.${lastOctet})` : `Device .${lastOctet}`;
+                nodes[hKey].name = label;
+                nodes[hKey].sub = dev.ip;
+                nodes[hKey].liveDevice = dev;
+                if (pillEl) {
+                    pillEl.textContent = `Host .${lastOctet} • W: ${weights[fid]}`;
+                }
+            }
+        });
+    } else {
+        nodes.gw.sub = "10.0.0.1";
+        for (const [hKey, defInfo] of Object.entries(presetLabels)) {
+            nodes[hKey].name = defInfo.name;
+            nodes[hKey].sub = defInfo.sub;
+            nodes[hKey].liveDevice = null;
+            const fid = hKey.replace("h_", "f_");
+            const pillEl = document.getElementById(`pill-${fid}`);
+            if (pillEl) pillEl.textContent = defInfo.pill;
+        }
+    }
+
+    // 3. Update Active PC Sockets Table
+    const tbody = document.getElementById("live-connections-body");
+    if (!tbody || !liveHost.classified_connections) return;
+
+    tbody.innerHTML = "";
+    if (liveHost.classified_connections.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">No active external sockets detected</td></tr>`;
+        return;
+    }
+
+    liveHost.classified_connections.slice(0, 14).forEach(c => {
+        const tr = document.createElement("tr");
+        const isAcad = c.category === "academic" || c.category === "admin";
+        const badgeCls = isFifo
+            ? "status-tag degraded"
+            : (isAcad ? "status-tag" : "status-tag neutral");
+        const qLabel = isFifo
+            ? "FIFO Shared Buffer (Unmetered)"
+            : `${c.queue} • ${c.meter}`;
+
+        tr.innerHTML = `
+            <td><strong>${c.process}</strong> <span class="mono" style="color:#64748b;font-size:10.5px;">(${c.pid})</span></td>
+            <td><span class="mono">${c.protocol} ${c.remote_endpoint}</span></td>
+            <td><span class="tag-cell">${c.flow_name} (P${c.priority})</span></td>
+            <td><span class="${badgeCls}">${qLabel}</span></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function switchLiveView(viewName) {
+    const devView = document.getElementById("live-devices-view");
+    const sockView = document.getElementById("live-sockets-view");
+    const devBtn = document.getElementById("subtab-devices-btn");
+    const sockBtn = document.getElementById("subtab-sockets-btn");
+
+    if (viewName === "devices") {
+        if (devView) devView.style.display = "block";
+        if (sockView) sockView.style.display = "none";
+        if (devBtn) devBtn.classList.add("active");
+        if (sockBtn) sockBtn.classList.remove("active");
+    } else {
+        if (devView) devView.style.display = "none";
+        if (sockView) sockView.style.display = "block";
+        if (sockBtn) sockBtn.classList.add("active");
+        if (devBtn) devBtn.classList.remove("active");
+    }
+}
+window.switchLiveView = switchLiveView;
+
+async function triggerLanScan() {
+    const btn = document.getElementById("btn-scan-lan");
+    if (btn) {
+        btn.textContent = "Scanning...";
+        btn.disabled = true;
+    }
+    try {
+        const res = await fetch("/api/scan_lan_devices", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+        });
+        const data = await res.json();
+        switchLiveView("devices");
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error scanning LAN devices:", err);
+    } finally {
+        if (btn) {
+            btn.textContent = "Scan Wi-Fi";
+            btn.disabled = false;
+        }
+    }
+}
+window.triggerLanScan = triggerLanScan;
+
+async function runRealTransfer(flowId, flowLabel) {
+    const box = document.getElementById("live-transfer-result-box");
+    if (!box) return;
+
+    box.innerHTML = `
+        <div class="transfer-placeholder" style="color:#0284c7;font-weight:600;">
+            Transmitting real 512 KB binary TCP socket payload for <strong>${flowLabel}</strong> (${flowId}) through active switch pipeline...
+        </div>
+    `;
+
+    try {
+        stateVersion++;
+        const res = await fetch("/api/live_transfer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ flow_id: flowId, payload_kb: 512 })
+        });
+        const data = await res.json();
+        if (data.success && data.transfer) {
+            applyStatusPayload(data);
+            const tr = data.transfer;
+            const isFast = tr.wall_clock_time_ms < 250 && tr.tcp_retransmissions === 0;
+            const color = isFast ? "#059669" : (tr.mode === "TRADITIONAL_FIFO" ? "#dc2626" : "#d97706");
+
+            box.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="font-size:12.5px;color:#0f172a;">${flowLabel} (${tr.payload_kb} KB Real TCP Payload)</strong>
+                    <span class="status-tag ${isFast ? '' : 'degraded'}">${tr.qos_treatment}</span>
+                </div>
+                <div class="transfer-result-grid">
+                    <div class="transfer-stat-box">
+                        <span>Wall-Clock Time</span>
+                        <strong style="color:${color};">${tr.wall_clock_time_ms} ms</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>Queue Wait Delay</span>
+                        <strong>${tr.queue_wait_ms} ms</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>Achieved Speed</span>
+                        <strong style="color:${color};">${tr.achieved_throughput_mbps} Mbps</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>TCP Retransmits</span>
+                        <strong>${tr.tcp_retransmissions} pkts</strong>
+                    </div>
+                </div>
+            `;
+        }
+    } catch (err) {
+        box.innerHTML = `<div class="transfer-placeholder" style="color:#dc2626;">Transfer error: ${err.message}</div>`;
+    }
+}
+window.runRealTransfer = runRealTransfer;
+
+async function runDualLiveComparison() {
+    const box = document.getElementById("live-transfer-result-box");
+    if (!box) return;
+
+    box.innerHTML = `
+        <div class="transfer-placeholder" style="color:#0284c7;font-weight:600;">
+            Running paired 512 KB real TCP socket transfers: <strong>LMS Exam Portal (f_lms)</strong> vs <strong>P2P Bulk Download (f_bulk)</strong>...
+        </div>
+    `;
+
+    try {
+        stateVersion++;
+        const r1 = await fetch("/api/live_transfer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ flow_id: "f_lms", payload_kb: 512 })
+        });
+        if (!r1.ok) throw new Error(`HTTP ${r1.status} on LMS transfer`);
+        const resLms = await r1.json();
+
+        const r2 = await fetch("/api/live_transfer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ flow_id: "f_bulk", payload_kb: 512 })
+        });
+        if (!r2.ok) throw new Error(`HTTP ${r2.status} on Bulk transfer`);
+        const resBulk = await r2.json();
+
+        if (resLms.success && resBulk.success) {
+            applyStatusPayload(resBulk);
+            const lms = resLms.transfer;
+            const bulk = resBulk.transfer;
+            const isFifo = lms.mode === "TRADITIONAL_FIFO";
+
+            box.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <strong style="font-size:12px;">Concurrent Live 512 KB TCP Transfer Result (${isFifo ? 'Legacy Drop-Tail FIFO' : 'OpenFlow 1.3 SDN + LP'})</strong>
+                    <span class="mono" style="font-size:11px;color:${isFifo ? '#dc2626' : '#059669'};">
+                        ${isFifo ? 'Both flows stalled by FIFO bufferbloat!' : 'LMS completes in fast-lane while Bulk is meter-throttled!'}
+                    </span>
+                </div>
+                <div class="transfer-result-grid" style="grid-template-columns: 1fr 1fr;">
+                    <div class="transfer-stat-box" style="border-left:3px solid #059669;">
+                        <span>LMS Exam Submission (512 KB TCP)</span>
+                        <strong style="color:${isFifo ? '#dc2626' : '#059669'};">${lms.wall_clock_time_ms} ms (${lms.achieved_throughput_mbps} Mbps)</strong>
+                        <span style="text-transform:none;margin-top:2px;">Queue wait: ${lms.queue_wait_ms} ms • Retransmits: ${lms.tcp_retransmissions}</span>
+                    </div>
+                    <div class="transfer-stat-box" style="border-left:3px solid #dc2626;">
+                        <span>P2P Bulk Download (512 KB TCP)</span>
+                        <strong style="color:#d97706;">${bulk.wall_clock_time_ms} ms (${bulk.achieved_throughput_mbps} Mbps)</strong>
+                        <span style="text-transform:none;margin-top:2px;">Queue wait: ${bulk.queue_wait_ms} ms • Meter cap: ${bulk.allocated_limit_mbps} Mbps</span>
+                    </div>
+                </div>
+            `;
+        }
+    } catch (err) {
+        box.innerHTML = `<div class="transfer-placeholder" style="color:#dc2626;">Comparison error: ${err.message}</div>`;
+    }
+}
+window.runDualLiveComparison = runDualLiveComparison;
+
+async function toggleLiveFlood() {
+    try {
+        const res = await fetch("/api/toggle_live_flood", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error toggling live TCP flood:", err);
+    }
+}
+window.toggleLiveFlood = toggleLiveFlood;
+
+async function syncFromHostTraffic() {
+    try {
+        const res = await fetch("/api/sync_host_traffic", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error syncing host traffic:", err);
+    }
+}
+window.syncFromHostTraffic = syncFromHostTraffic;
+
+function updateMeterTable(meters, isFifo) {
+    const tbody = document.getElementById("meter-table-body");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (isFifo || !meters || meters.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="7" class="mono" style="text-align:center;color:#ef4444;">
+                    No OpenFlow 1.3 Meter Bands active in Legacy Drop-Tail FIFO mode (all traffic shares a single 4,500 KB FIFO buffer).
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    meters.forEach(m => {
+        const tr = document.createElement("tr");
+        const hasDrops = m.packets_dropped > 0;
+        tr.innerHTML = `
+            <td><span class="mono" style="font-weight:700;">Meter #${m.meter_id}</span></td>
+            <td><strong>${m.flow_name}</strong> <span class="mono" style="color:#64748b;">(${m.flow_id})</span></td>
+            <td><span class="tag-cell">OFPMBT_DROP (KBPS | BURST)</span></td>
+            <td><span class="mono">${m.rate_kbps.toLocaleString()} kbps (${(m.rate_kbps / 1000).toFixed(1)} Mbps)</span></td>
+            <td><span class="mono">${m.burst_size_kb.toLocaleString()} kb</span></td>
+            <td><span class="mono">${(m.packets_in || 0).toLocaleString()} pkts</span></td>
+            <td><span class="status-tag ${hasDrops ? 'neutral' : ''}">${(m.packets_dropped || 0).toLocaleString()} dropped</span></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+async function promptDeviceBrand(mac, ip, currentName) {
+    const cleanDefault = currentName.replace(/\s*\(\.\d+\)$/, "");
+    const input = window.prompt(
+        `Phone ${ip} (${mac}) is using iOS/Android Randomized Private MAC, which hides its factory brand from Wi-Fi scanners.\n\nEnter its brand/name (e.g. "Apple iPhone", "Samsung Galaxy", "Xiaomi Redmi", "Vivo"):`,
+        cleanDefault.includes("Randomized") ? "" : cleanDefault
+    );
+    if (input === null) return;
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_device_label", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mac: mac, ip: ip, label: input.trim() })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error setting device label:", err);
+    }
+}
+window.promptDeviceBrand = promptDeviceBrand;
+
+async function onDevicePolicyChange(ip, policy) {
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_device_policy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ip: ip, policy: policy })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+        const box = document.getElementById("live-transfer-result-box");
+        if (box) {
+            const isBlock = policy === "BLOCK";
+            box.innerHTML = `
+                <div class="transfer-placeholder" style="color:${isBlock ? '#dc2626' : '#059669'};font-weight:600;">
+                    OpenFlow 1.3 <code>OFPT_FLOW_MOD</code> & Windows QoS policy applied to <strong>${ip}</strong> &rarr; <strong>${policy}</strong>. Click <strong>Test</strong> next to the device to verify live TCP rate shaping.
+                </div>
+            `;
+        }
+    } catch (err) {
+        console.error("Error setting device QoS policy:", err);
+    }
+}
+window.onDevicePolicyChange = onDevicePolicyChange;
+
+async function runDeviceTransferTest(ip, flowId, deviceTitle) {
+    const box = document.getElementById("live-transfer-result-box");
+    if (!box) return;
+
+    box.innerHTML = `
+        <div class="transfer-placeholder" style="color:#0284c7;font-weight:600;">
+            Transmitting real 512 KB binary TCP socket payload for <strong>${deviceTitle} (${ip})</strong> through policy <code>${flowId}</code>...
+        </div>
+    `;
+
+    try {
+        stateVersion++;
+        const res = await fetch("/api/live_transfer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ flow_id: flowId, target_ip: ip, payload_kb: 512 })
+        });
+        const data = await res.json();
+        if (data.success && data.transfer) {
+            applyStatusPayload(data);
+            const tr = data.transfer;
+            const isBlocked = tr.flow_id === "BLOCK" || tr.bytes_transferred === 0;
+            const isFast = !isBlocked && tr.wall_clock_time_ms < 250 && tr.tcp_retransmissions === 0;
+            const color = isBlocked ? "#dc2626" : (isFast ? "#059669" : (tr.mode === "TRADITIONAL_FIFO" ? "#dc2626" : "#d97706"));
+
+            box.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="font-size:12.5px;color:#0f172a;">${deviceTitle} (${ip}) • ${tr.payload_kb} KB TCP Payload</strong>
+                    <span class="status-tag ${isFast ? '' : 'degraded'}">${tr.qos_treatment}</span>
+                </div>
+                <div class="transfer-result-grid">
+                    <div class="transfer-stat-box">
+                        <span>Wall-Clock Time</span>
+                        <strong style="color:${color};">${isBlocked ? 'DROPPED' : tr.wall_clock_time_ms + ' ms'}</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>Queue Wait Delay</span>
+                        <strong>${tr.queue_wait_ms} ms</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>Achieved Speed</span>
+                        <strong style="color:${color};">${tr.achieved_throughput_mbps} Mbps</strong>
+                    </div>
+                    <div class="transfer-stat-box">
+                        <span>Dropped / Retrans</span>
+                        <strong style="color:${isBlocked ? '#dc2626' : '#0f172a'};">${tr.tcp_retransmissions} pkts</strong>
+                    </div>
+                </div>
+            `;
+        }
+    } catch (err) {
+        box.innerHTML = `<div class="transfer-placeholder" style="color:#dc2626;">Device transfer test error: ${err.message}</div>`;
+    }
+}
+window.runDeviceTransferTest = runDeviceTransferTest;

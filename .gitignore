@@ -1,0 +1,18 @@
+# Ignore Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Ignore root scratch/document files and temporary Office locks
+/*
+!/sdn_poc/
+!/run_poc.py
+!/run_poc.bat
+!/README.md
+!/README_POC.md
+!/requirements.txt
+!/.gitignore
+~$*
