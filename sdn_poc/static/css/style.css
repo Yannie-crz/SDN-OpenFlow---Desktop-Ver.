@@ -478,15 +478,17 @@ body {
 .panel-legend {
     display: flex;
     align-items: center;
-    gap: 12px;
-    font-size: 12px;
+    gap: 10px;
+    font-size: 11.5px;
     color: var(--text-muted);
+    flex-shrink: 0;
 }
 
 .legend-entry {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 5px;
+    white-space: nowrap;
 }
 
 .legend-swatch {
@@ -1192,7 +1194,7 @@ body {
    ========================================================================== */
 .live-realworld-grid {
     display: grid;
-    grid-template-columns: 1.2fr 1fr;
+    grid-template-columns: 1.38fr 1fr;
     gap: 16px;
     align-items: stretch;
 }
@@ -1279,7 +1281,7 @@ body {
 .live-conn-table-wrap {
     max-height: 275px;
     overflow-y: auto;
-    overflow-x: auto;
+    overflow-x: hidden;
     flex: 1;
 }
 
@@ -1300,24 +1302,24 @@ body {
 
 .compact-table th,
 .compact-table td {
-    padding: 8px 10px !important;
-    font-size: 11.5px !important;
+    padding: 7px 8px !important;
+    font-size: 11px !important;
     vertical-align: middle;
 }
 
 .col-dev-name {
-    max-width: 195px;
+    max-width: 175px;
 }
 
 .dev-title-row {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     white-space: nowrap;
 }
 
 .dev-title-text {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-main);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1328,8 +1330,8 @@ body {
     background: none;
     color: #0284c7;
     cursor: pointer;
-    font-size: 10.5px;
-    font-weight: 500;
+    font-size: 10px;
+    font-weight: 600;
     text-decoration: underline;
     padding: 0;
     flex-shrink: 0;
@@ -1338,7 +1340,7 @@ body {
 .dev-sub-text {
     display: block;
     color: #64748b;
-    font-size: 10.5px;
+    font-size: 10px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1350,22 +1352,22 @@ body {
 }
 
 .col-dev-apps {
-    max-width: 195px;
+    max-width: 150px;
 }
 
 .dev-apps-wrap {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 3px;
     align-items: center;
 }
 
 .app-service-pill {
     display: inline-flex;
     align-items: center;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
-    padding: 2px 6px;
+    padding: 2px 5px;
     border-radius: 4px;
     background: #eff6ff;
     color: #1d4ed8;
@@ -1390,7 +1392,7 @@ body {
     display: block;
     font-weight: 600;
     color: #0f172a;
-    font-size: 11.5px;
+    font-size: 11px;
 }
 
 .dev-mac-text {
@@ -1411,19 +1413,19 @@ body {
 .device-qos-controls {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     white-space: nowrap;
 }
 
 .device-qos-select {
-    font-size: 11px;
-    padding: 3px 6px;
-    height: 25px;
+    font-size: 10.5px;
+    padding: 2px 4px;
+    height: 24px;
     border: 1px solid #cbd5e1;
     border-radius: 4px;
     background: #ffffff;
     color: #0f172a;
-    width: 158px;
+    width: 126px;
     cursor: pointer;
     outline: none;
 }
@@ -1439,9 +1441,9 @@ body {
 }
 
 .device-qos-test-btn {
-    padding: 0 9px;
-    height: 25px;
-    font-size: 11px;
+    padding: 0 7px;
+    height: 24px;
+    font-size: 10.5px;
     font-weight: 600;
     color: #0f172a;
     background: #ffffff;

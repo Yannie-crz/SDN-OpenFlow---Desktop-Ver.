@@ -1342,12 +1342,12 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 } else {
                     const curFlow = d.flow_id || "f_lms";
                     const policyOpts = [
-                        { val: "f_lms", label: "Q1 • Priority Web (W:5.0)" },
-                        { val: "f_video", label: "Q1 • Video/VoIP (W:4.5)" },
-                        { val: "f_admin", label: "Q2 • Services (W:3.0)" },
-                        { val: "f_stream", label: "Meter #4 • Stream Cap" },
-                        { val: "f_bulk", label: "Meter #5 • Bulk Cap" },
-                        { val: "BLOCK", label: "OFPP_DROP • Block IP" }
+                        { val: "f_lms", label: "Q1 • Web (5.0)" },
+                        { val: "f_video", label: "Q1 • Video (4.5)" },
+                        { val: "f_admin", label: "Q2 • Services (3.0)" },
+                        { val: "f_stream", label: "M4 • Stream Cap" },
+                        { val: "f_bulk", label: "M5 • Bulk Cap" },
+                        { val: "BLOCK", label: "DROP • Block IP" }
                     ];
                     const optsHtml = policyOpts.map(o =>
                         `<option value="${o.val}" ${o.val === curFlow ? "selected" : ""}>${o.label}</option>`
@@ -1364,11 +1364,13 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
 
                 const appsList = Array.isArray(d.active_apps) && d.active_apps.length > 0
                     ? d.active_apps
-                    : (d.is_gateway ? ["WAN Gateway"] : (d.is_self ? ["Brave / Web", "SDN Controller"] : ["HTTPS / QUIC"]));
-                const appsPillsHtml = appsList.slice(0, 3).map(appName => {
-                    const isIsolated = appName.includes("Router-Switched");
+                    : (d.is_gateway ? ["WAN Fiber"] : (d.is_self ? ["Brave Browser", "SDN Controller"] : ["HTTPS / QUIC"]));
+                const appsPillsHtml = appsList.slice(0, 2).map(appName => {
+                    const isIsolated = appName === "HTTPS / QUIC";
                     const pillCls = isIsolated ? "app-service-pill muted" : (d.is_self ? "app-service-pill active-app" : "app-service-pill");
-                    const clickAttr = d.is_self ? `onclick="switchLiveView('sockets')" style="cursor:pointer;" title="Click to inspect live sockets for ${appName}"` : `title="Detected service/traffic on ${d.ip}"`;
+                    const clickAttr = d.is_self
+                        ? `onclick="switchLiveView('sockets')" style="cursor:pointer;" title="Click to inspect live sockets for ${appName}"`
+                        : `title="${isIsolated ? 'Encrypted Wi-Fi Client Traffic (Connect phone to Laptop Hotspot for deep packet app inspection)' : 'Detected service on ' + d.ip}"`;
                     return `<span class="${pillCls}" ${clickAttr}>${appName}</span>`;
                 }).join("");
 

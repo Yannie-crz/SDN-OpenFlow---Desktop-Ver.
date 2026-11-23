@@ -89,6 +89,16 @@ PROCESS_FRIENDLY_NAMES: Dict[str, str] = {
     "onedrive.exe": "OneDrive",
     "python.exe": "SDN Controller",
     "git.exe": "Git",
+    "wps.exe": "WPS Office",
+    "wpscloudsvr.exe": "WPS Office",
+}
+
+IGNORED_BACKGROUND_PROCS = {
+    "svchost", "system", "idle", "lsass", "services", "wininit", "csrss",
+    "smss", "spoolsv", "searchindexer", "taskhostw", "runtimebroker",
+    "backgroundtaskhost", "wmiprvse", "dllhost", "conhost", "sihost",
+    "fontdrvhost", "dwm", "explorer", "ctfmon", "securityhealthservice",
+    "audiodg", "dasHost", " MoUsoCoreWorker"
 }
 
 
@@ -410,7 +420,7 @@ class LiveHostNetworkEngine:
         if is_self:
             return "ASUS / Intel Wi-Fi 6E PC"
         if not mac or mac == "00:00:00:00:00:00":
-            return "Connected Wi-Fi Device"
+            return "Wi-Fi Device"
 
         prefix = mac.upper().replace("-", ":")[:8]
         oui_map = {
@@ -502,7 +512,7 @@ class LiveHostNetworkEngine:
         if len(prefix) >= 2 and prefix[1] in ("2", "6", "A", "E"):
             if ttl is not None and ttl > 64 and ttl <= 128:
                 return "Windows PC"
-            return "Android / iOS Phone"
+            return "Smartphone"
 
         # For any globally unique IEEE OUI MAC not in local table, query api.macvendors.com asynchronously
         def fetch_online_oui(p_key: str):
@@ -708,11 +718,7 @@ class LiveHostNetworkEngine:
                     device_label = "Huawei / Globe Router"
                     sub_label = hostname if hostname != ip_addr else f"{ssid_name}-Gateway.lan"
                 elif is_self:
-                    try:
-                        pc_name = socket.gethostname()
-                    except Exception:
-                        pc_name = "Host-PC"
-                    device_label = f"ASUS / Intel PC ({pc_name})"
+                    device_label = "ASUS / Intel Wi-Fi 6E PC"
                     sub_label = self.wlan_info.get("description") or "Wi-Fi Adapter"
                 else:
                     is_hs_client = bool(hs_prefix and ip_addr.startswith(hs_prefix))
@@ -723,7 +729,7 @@ class LiveHostNetworkEngine:
 
                     brand_type = self._lookup_mac_vendor(mac_addr, is_gateway=False, is_self=False, ttl=dev_ttl)
                     inferred_brand = self._infer_brand_from_hostname(hostname)
-                    if inferred_brand and ("Randomized MAC" in brand_type or "Wireless Device" in brand_type):
+                    if inferred_brand and ("Phone" in brand_type or "Randomized MAC" in brand_type or "Wireless Device" in brand_type):
                         brand_type = inferred_brand
 
                     custom_lbl = self.custom_device_labels.get(mac_addr) or self.custom_device_labels.get(ip_addr)
@@ -1327,17 +1333,20 @@ class LiveHostNetworkEngine:
             peer_ip_apps: Dict[str, List[str]] = {}
             for conn_item in active_list:
                 p_raw = conn_item.get("process", "")
+                p_clean = p_raw.lower().replace(".exe", "")
+                if p_clean in IGNORED_BACKGROUND_PROCS:
+                    continue
                 r_ep = conn_item.get("remote_endpoint", "")
                 r_host = r_ep.split(":")[0] if ":" in r_ep else r_ep
                 sig = self._match_app_signature(r_host, p_raw)
                 app_tag = sig[0] if sig else PROCESS_FRIENDLY_NAMES.get(p_raw.lower(), p_raw.replace(".exe", ""))
-                if app_tag and app_tag not in ("svchost", "System", "Idle") and app_tag not in pc_apps:
+                if app_tag and app_tag.lower() not in IGNORED_BACKGROUND_PROCS and app_tag not in pc_apps:
                     pc_apps.append(app_tag)
 
                 # If this socket connects to a local LAN or Hotspot client IP, attribute the service to that device IP
                 if r_host.startswith("192.168.") and r_host != self.active_nic_ip:
                     p_list = peer_ip_apps.setdefault(r_host, [])
-                    svc_lbl = "SDN Dashboard (:5050)" if ":5050" in conn_item.get("local_endpoint", "") else app_tag
+                    svc_lbl = "SDN Dashboard" if ":5050" in conn_item.get("local_endpoint", "") else app_tag
                     if svc_lbl not in p_list:
                         p_list.append(svc_lbl)
 
@@ -1346,21 +1355,21 @@ class LiveHostNetworkEngine:
                     pc_apps.append(dns_app)
 
             if pc_apps:
-                self.device_active_apps[self.active_nic_ip] = pc_apps[:5]
+                self.device_active_apps[self.active_nic_ip] = pc_apps[:3]
             for peer_ip, p_apps in peer_ip_apps.items():
                 existing = self.device_active_apps.get(peer_ip, [])
                 merged = list(dict.fromkeys(p_apps + existing))
-                self.device_active_apps[peer_ip] = merged[:4]
+                self.device_active_apps[peer_ip] = merged[:2]
 
             for d in self.lan_devices:
                 dip = d.get("ip", "")
                 if d.get("is_gateway"):
-                    d["active_apps"] = ["WAN Fiber Gateway", "DNS / NAT Forwarder"]
+                    d["active_apps"] = ["WAN Fiber", "DNS / NAT"]
                 elif d.get("is_self"):
-                    d["active_apps"] = self.device_active_apps.get(dip, pc_apps[:5] or ["Brave Browser", "SDN Controller"])
+                    d["active_apps"] = self.device_active_apps.get(dip, pc_apps[:3] or ["Brave Browser", "SDN Controller"])
                 else:
                     is_hs = dip.startswith("192.168.137.")
-                    fallback = ["Hotspot NAT Routing"] if is_hs else ["HTTPS / QUIC (Router-Switched)"]
+                    fallback = ["Hotspot NAT"] if is_hs else ["HTTPS / QUIC"]
                     d["active_apps"] = self.device_active_apps.get(dip) or fallback
 
     def sample_host_telemetry(self, force: bool = False) -> Dict[str, Any]:
