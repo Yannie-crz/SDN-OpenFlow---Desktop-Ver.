@@ -1199,14 +1199,14 @@ function renderBenchmarkResults(b, targetEl) {
     targetEl.innerHTML = `
         <div class="bench-metrics-row">
             <div class="bench-metric-card">
-                <h4>LMS RTT Latency</h4>
+                <h4>Priority RTT Latency</h4>
                 <div class="bench-stat-val">${m.academic_lms_latency_ms.sdn_lp_controller}</div>
                 <div class="bench-stat-sub">FIFO Baseline: ${m.academic_lms_latency_ms.traditional_fifo}</div>
                 <div class="bench-stat-diff">&Delta; ${m.academic_lms_latency_ms.improvement}</div>
             </div>
 
             <div class="bench-metric-card">
-                <h4>Academic Packet Drop</h4>
+                <h4>Priority Packet Drop</h4>
                 <div class="bench-stat-val">${m.packet_loss_rate_pct.sdn_lp_controller}</div>
                 <div class="bench-stat-sub">FIFO Baseline: ${m.packet_loss_rate_pct.traditional_fifo}</div>
                 <div class="bench-stat-diff">&Delta; ${m.packet_loss_rate_pct.improvement}</div>
@@ -1584,7 +1584,7 @@ async function runDualLiveComparison() {
 
     box.innerHTML = `
         <div class="transfer-placeholder" style="color:#0284c7;font-weight:600;">
-            Running paired 512 KB real TCP socket transfers: <strong>LMS Exam Portal (f_lms)</strong> vs <strong>P2P Bulk Download (f_bulk)</strong>...
+            Running paired 512 KB real TCP socket transfers: <strong>Priority Web &amp; Cloud (f_lms)</strong> vs <strong>Bulk &amp; File Sync (f_bulk)</strong>...
         </div>
     `;
 
@@ -1595,7 +1595,7 @@ async function runDualLiveComparison() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ flow_id: "f_lms", payload_kb: 512 })
         });
-        if (!r1.ok) throw new Error(`HTTP ${r1.status} on LMS transfer`);
+        if (!r1.ok) throw new Error(`HTTP ${r1.status} on Priority transfer`);
         const resLms = await r1.json();
 
         const r2 = await fetch("/api/live_transfer", {
@@ -1616,17 +1616,17 @@ async function runDualLiveComparison() {
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                     <strong style="font-size:12px;">Concurrent Live 512 KB TCP Transfer Result (${isFifo ? 'Legacy Drop-Tail FIFO' : 'OpenFlow 1.3 SDN + LP'})</strong>
                     <span class="mono" style="font-size:11px;color:${isFifo ? '#dc2626' : '#059669'};">
-                        ${isFifo ? 'Both flows stalled by FIFO bufferbloat!' : 'LMS completes in fast-lane while Bulk is meter-throttled!'}
+                        ${isFifo ? 'Both flows stalled by FIFO bufferbloat!' : 'Priority Web completes in fast-lane while Bulk is meter-throttled!'}
                     </span>
                 </div>
                 <div class="transfer-result-grid" style="grid-template-columns: 1fr 1fr;">
                     <div class="transfer-stat-box" style="border-left:3px solid #059669;">
-                        <span>LMS Exam Submission (512 KB TCP)</span>
+                        <span>Priority Web Payload (512 KB TCP)</span>
                         <strong style="color:${isFifo ? '#dc2626' : '#059669'};">${lms.wall_clock_time_ms} ms (${lms.achieved_throughput_mbps} Mbps)</strong>
                         <span style="text-transform:none;margin-top:2px;">Queue wait: ${lms.queue_wait_ms} ms • Retransmits: ${lms.tcp_retransmissions}</span>
                     </div>
                     <div class="transfer-stat-box" style="border-left:3px solid #dc2626;">
-                        <span>P2P Bulk Download (512 KB TCP)</span>
+                        <span>Bulk File Download (512 KB TCP)</span>
                         <strong style="color:#d97706;">${bulk.wall_clock_time_ms} ms (${bulk.achieved_throughput_mbps} Mbps)</strong>
                         <span style="text-transform:none;margin-top:2px;">Queue wait: ${bulk.queue_wait_ms} ms • Meter cap: ${bulk.allocated_limit_mbps} Mbps</span>
                     </div>

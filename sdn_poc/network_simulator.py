@@ -495,8 +495,8 @@ class NetworkDataPlaneSimulator:
             },
             "summary": (
                 f"Across {trials} paired packet-switching trials over real UDP loopback sockets under 170% peak overload, "
-                f"the OpenFlow 1.3 SDN + LP Controller reduced LMS RTT latency by {latency_improvement_pct}% "
-                f"(from {fifo_lat_mean:.1f} ms down to {sdn_lat_mean:.1f} ms) and reduced academic packet loss from "
-                f"{fifo_loss_mean:.1f}% down to {sdn_loss_mean:.1f}%, completely safeguarding critical academic services."
+                f"the OpenFlow 1.3 SDN + LP Controller reduced Priority RTT latency by {latency_improvement_pct}% "
+                f"(from {fifo_lat_mean:.1f} ms down to {sdn_lat_mean:.1f} ms) and reduced priority packet loss from "
+                f"{fifo_loss_mean:.1f}% down to {sdn_loss_mean:.1f}%, completely safeguarding critical network traffic."
             )
         }

@@ -74,11 +74,8 @@ def check_port(port):
 
 def main():
     print("=" * 80)
-    print("  CHMSU OPENFLOW SDN + LINEAR PROGRAMMING QOS ORCHESTRATOR")
-    print("  Proof-of-Concept Interactive Testbed & Presentation Dashboard")
-    print("  Proponent : Edrei Josh Cruz (BSIS IV-A, Lead Systems Architect)")
-    print("  Course    : MANACQ 413 Capstone Research Proposal")
-    print("  Target    : Carlos Hilado Memorial State University / UCR Benchmark")
+    print("  OPENFLOW 1.3 SDN CONTROLLER & LINEAR PROGRAMMING QOS ORCHESTRATOR")
+    print("  Real-Time Network Traffic Monitor, Device Discovery & Bandwidth Shaper")
     print("=" * 80)
     print("\n[1/3] Verifying Python mathematical environment...")
     

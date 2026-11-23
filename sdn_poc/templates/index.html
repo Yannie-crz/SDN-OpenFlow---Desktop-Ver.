@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CHMSU SDN Controller Console | OpenFlow 1.3 QoS Management</title>
+    <title>OpenFlow SDN Controller Console | QoS &amp; Traffic Orchestrator</title>
     <!-- Google Fonts: Inter & JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -16,10 +16,10 @@
     <!-- TOP HEADER -->
     <header class="app-header">
         <div class="header-brand-group">
-            <span class="status-indicator online" title="Ryu SDN Controller Online"></span>
+            <span class="status-indicator online" title="SDN Controller Online"></span>
             <div class="brand-text">
-                <span class="system-title">Campus SDN Controller Console</span>
-                <span class="system-subtitle">CHMSU Core Network Infrastructure &bull; OpenFlow 1.3 Telemetry</span>
+                <span class="system-title">OpenFlow SDN Controller Console</span>
+                <span class="system-subtitle">SDN Traffic &amp; QoS Orchestrator &bull; OpenFlow 1.3 Telemetry</span>
             </div>
             <div class="header-badges">
                 <span class="badge-chip"><span class="chip-dot"></span> OpenFlow 1.3 (0x04)</span>
@@ -67,10 +67,10 @@
                 <div class="scenario-control-wrap">
                     <select id="scenario-select" class="select-input" onchange="onScenarioSelectChange(this.value)">
                         <option value="live_host" selected>Live PC Wi-Fi &amp; Active Sockets (Real-Time)</option>
-                        <option value="exam_peak">Preset: Midterm Online Exam (Peak Overload)</option>
+                        <option value="exam_peak">Preset: Peak Priority Traffic Overload</option>
                         <option value="congestion_storm">Preset: High Congestion (Bulk &amp; Streaming Surge)</option>
-                        <option value="normal">Preset: Standard Academic Hours</option>
-                        <option value="night_idle">Preset: Off-Peak / Evening</option>
+                        <option value="normal">Preset: Standard Daytime Load</option>
+                        <option value="night_idle">Preset: Off-Peak / Idle Load</option>
                     </select>
                     <select id="capacity-select" class="select-input capacity-select-input" onchange="onCapacitySelectChange(this.value)" title="Bottleneck Uplink Capacity Cap">
                         <option value="5">Cap: 5 Mbps</option>
@@ -478,17 +478,17 @@
                             <h3 class="math-title">Objective Function (Utility Maximization)</h3>
                             <pre class="math-code">Maximize Z = &sum; ( w_i &times; b_i )</pre>
                             <p class="math-note">
-                                Weights: Academic LMS = 5.0, Virtual Lecture = 4.5, MIS Portal = 3.0, 
-                                Streaming = 1.0, Bulk Transfers = 0.5.
+                                Priority Weights: Web &amp; Cloud Apps = 5.0, Video &amp; VoIP Calls = 4.5,
+                                System &amp; Dev Services = 3.0, Media Streaming = 1.0, Bulk &amp; File Sync = 0.5.
                             </p>
                         </div>
 
                         <div class="math-box">
                             <h3 class="math-title">System Constraints</h3>
                             <ul class="math-list">
-                                <li><strong>Aggregate Capacity:</strong> &sum; b_i &le; 100.0 Mbps (Physical Interface Limit)</li>
-                                <li><strong>Academic Floor SLA:</strong> b_LMS &ge; 25.0 Mbps, b_Video &ge; 20.0 Mbps, b_MIS &ge; 15.0 Mbps</li>
-                                <li><strong>Congestion Throttling:</strong> b_Stream &le; 20.0 Mbps, b_Bulk &le; 10.0 Mbps (during contention)</li>
+                                <li><strong>Aggregate Capacity:</strong> &sum; b_i &le; C (Physical Uplink Capacity Limit)</li>
+                                <li><strong>Priority SLA Floor:</strong> b_Web &ge; 25% C, b_Video &ge; 20% C, b_Services &ge; 15% C</li>
+                                <li><strong>Congestion Throttling:</strong> b_Stream &le; 20% C, b_Bulk &le; 10% C (during contention)</li>
                                 <li><strong>Bounds &amp; Non-Negativity:</strong> 0 &le; b_i &le; d_i for all flows</li>
                             </ul>
                         </div>
