@@ -53,16 +53,16 @@ const links = [
 // Rich Architectural & Telemetry Metadata for Hover Explanations
 const nodeMeta = {
     gw: {
-        title: "Perimeter Gateway Router",
-        badge: "WAN Egress · 100 Mbps",
+        title: "WAN Gateway Router",
+        badge: "WAN Egress Trunk",
         badgeClass: "badge-blue",
-        role: "Edge border router connecting campus core to the upstream ISP.",
+        role: "Default gateway router connecting the local Wi-Fi / LAN network to the upstream ISP.",
         specs: [
-            { label: "IP Address", val: "10.0.0.1" },
+            { label: "IP Address", val: "192.168.254.254" },
             { label: "Interface", val: "eth0 (Core Uplink)" },
-            { label: "Bandwidth Cap", val: "100.0 Mbps Full Duplex" }
+            { label: "Bandwidth Cap", val: "Dynamic Egress Trunk" }
         ],
-        note: "Physical link bottleneck of the campus infrastructure. Under FIFO during peak hours, unmanaged queues overflow here, causing packet dropping and buffer bloat across all departments."
+        note: "Physical link bottleneck of the network. Under FIFO during peak hours, unmanaged queues overflow here, causing packet drops and bufferbloat."
     },
     s1_core: {
         title: "Switch s1 (Aggregation Core)",
@@ -70,201 +70,192 @@ const nodeMeta = {
         badgeClass: "badge-blue",
         role: "Central Open vSwitch (OVS) datapath running OpenFlow 1.3.",
         specs: [
-            { label: "OpenFlow Spec", val: "v1.3 (OVS 2.17+)" },
-            { label: "Trunk Ports", val: "p1 (Acad), p2 (Admin), p3 (Dorm)" },
-            { label: "Egress Port", val: "eth0 -> Gateway" }
+            { label: "OpenFlow Spec", val: "v1.3 (0x04 Wire Protocol)" },
+            { label: "Trunk Ports", val: "p1 (Priority), p2 (Services), p3 (Clients)" },
+            { label: "Egress Port", val: "eth0 -> WAN Gateway" }
         ],
         note: "Orchestrates traffic prioritization. Under SDN-LP, dynamically enforces meter rate-limiting bands (OFPMeterMod) and hardware queue steering calculated by the SciPy HiGHS LP optimizer."
     },
     s2_acad: {
-        title: "Switch s2 (Academic Distribution)",
-        badge: "Academic Building VLAN",
+        title: "Switch s2 (Priority Distribution)",
+        badge: "Queue 1 · Fast-Lane",
         badgeClass: "badge-green",
-        role: "Aggregates instructional, LMS examination, and lecture video traffic.",
+        role: "Aggregates high-priority Web & Cloud apps and real-time Video/VoIP flows.",
         specs: [
-            { label: "Subnet", val: "10.0.1.0/24" },
             { label: "Uplink Port", val: "p1 -> Switch s1" },
-            { label: "Access Ports", val: "eth1 (LMS), eth2 (Zoom)" }
+            { label: "Access Ports", val: "eth1 (Web/Cloud), eth2 (Video/VoIP)" }
         ],
-        note: "Classified under highest SLA priority (P5 LMS, P4 Zoom). Forwarded via dedicated hardware Queue 1 with guaranteed bandwidth reservation and zero packet loss."
+        note: "Classified under highest SLA priority (Weight 5.0 & 4.5). Forwarded via dedicated Priority Queue 1 with guaranteed bandwidth reservation and zero congestion packet loss."
     },
     s3_admn: {
-        title: "Switch s3 (Admin Distribution)",
-        badge: "Administrative VLAN",
+        title: "Switch s3 (Services Distribution)",
+        badge: "Queue 2 · Assured SLA",
         badgeClass: "badge-blue",
-        role: "Aggregates campus registrar, student portal, and payroll servers.",
+        role: "Aggregates workstation, system, API, and development service flows.",
         specs: [
-            { label: "Subnet", val: "10.0.2.0/24" },
             { label: "Uplink Port", val: "p2 -> Switch s1" },
-            { label: "Access Ports", val: "eth1 (MIS Portal)" }
+            { label: "Access Ports", val: "eth1 (System & Dev Services)" }
         ],
-        note: "Handles essential institutional records (Priority 3). Guaranteed a minimum reserved bandwidth floor to prevent database session disconnects during peak loads."
+        note: "Handles essential workstation and server transactions (Weight 3.0). Guaranteed a minimum reserved bandwidth floor in Queue 2."
     },
     s4_dorm: {
-        title: "Switch s4 (Student / Dorm Distribution)",
-        badge: "Student Residential VLAN",
+        title: "Switch s4 (Client & Media Distribution)",
+        badge: "Queue 3 · Meter-Policed",
         badgeClass: "badge-amber",
-        role: "Aggregates dormitory WiFi, 4K streaming, and recreational downloads.",
+        role: "Aggregates high-bandwidth media streaming and bulk background downloads.",
         specs: [
-            { label: "Subnet", val: "10.0.3.0/24" },
             { label: "Uplink Port", val: "p3 -> Switch s1" },
-            { label: "Access Ports", val: "eth1 (Streaming), eth2 (Bulk/P2P)" }
+            { label: "Access Ports", val: "eth1 (Media Stream), eth2 (Bulk Sync)" }
         ],
-        note: "Non-academic best-effort traffic. During congestion, the SDN LP optimizer dynamically installs drop meters here to throttle recreational usage and protect online exams."
+        note: "Elastic best-effort traffic. During congestion, the SDN LP optimizer dynamically programs OFPMBT_DROP meters (#4 and #5) here to throttle bulk usage and protect priority traffic."
     },
     h_lms: {
-        title: "LMS Server (Moodle / Canvas)",
-        badge: "P5 Highest SLA Floor",
+        title: "Web & Cloud Apps Host",
+        badge: "Queue 1 · Weight 5.0",
         badgeClass: "badge-green",
-        role: "Hosts online examinations, quiz submissions, and syllabus delivery.",
+        role: "Interactive HTTPS web applications, cloud portals, and low-latency sessions.",
         specs: [
-            { label: "IP Address", val: "10.0.1.15" },
             { label: "Transport Port", val: "TCP 443 (HTTPS)" },
-            { label: "SLA Guarantee", val: "Loss: 0.0%, RTT < 50ms" }
+            { label: "SLA Guarantee", val: "Loss: 0.0%, Low RTT" }
         ],
-        note: "Mission-critical academic service. Protected with a hard constraint bandwidth floor (b_i >= f_i) so high dorm usage never causes quiz submission timeouts."
+        note: "Highest priority flow class (W: 5.0). Protected with a hard constraint bandwidth floor (B_i >= F_i) in Queue 1."
     },
     h_video: {
-        title: "Zoom Node (Interactive Video)",
-        badge: "P4 High SLA Floor",
+        title: "Video & VoIP Calls Host",
+        badge: "Queue 1 · Weight 4.5",
         badgeClass: "badge-cyan",
-        role: "Real-time lecture video conferencing and interactive classrooms.",
+        role: "Real-time video conferencing, WebRTC media, and VoIP audio/video streams.",
         specs: [
-            { label: "IP Address", val: "10.0.1.25" },
-            { label: "Transport Port", val: "UDP 8801-8810" },
-            { label: "SLA Guarantee", val: "Jitter < 20ms, Loss < 1.0%" }
+            { label: "Transport Port", val: "UDP/TCP 3478 (WebRTC)" },
+            { label: "SLA Guarantee", val: "Jitter < 10ms, Loss < 0.5%" }
         ],
-        note: "Interactive video requires bounded latency and minimum jitter. Under SDN-LP, bandwidth is reserved ahead of recreational dorm streaming."
+        note: "Interactive real-time media requires bounded latency and minimal jitter. Scheduled in Priority Queue 1 ahead of bulk traffic."
     },
     h_admin: {
-        title: "MIS Portal (Campus ERP)",
-        badge: "P3 Medium SLA",
+        title: "System & Dev Services Host",
+        badge: "Queue 2 · Weight 3.0",
         badgeClass: "badge-blue",
-        role: "Administrative database, student registration, and grading portals.",
+        role: "Workstation services, databases, SSH/Git, and control-plane APIs.",
         specs: [
-            { label: "IP Address", val: "10.0.2.10" },
-            { label: "Transport Port", val: "TCP 8443 / 3306" },
-            { label: "SLA Guarantee", val: "Guaranteed Floor (15 Mbps)" }
+            { label: "Transport Port", val: "TCP 8443 / 22 / 3306" },
+            { label: "SLA Guarantee", val: "Guaranteed Floor (Queue 2)" }
         ],
-        note: "Enterprise transactional workload. Priority 3 weight ensures enrollment and payment transactions complete without connection reset errors."
+        note: "Transactional service workload (W: 3.0). Assured forwarding in Queue 2 prevents connection timeouts under load."
     },
     h_stream: {
-        title: "Streaming Video (4K / YouTube)",
-        badge: "P1 Best-Effort",
+        title: "Media Streaming Host",
+        badge: "Meter #4 · Weight 1.0",
         badgeClass: "badge-amber",
-        role: "Entertainment video playback and social media streaming in dorms.",
+        role: "High-bandwidth video playback (YouTube, TikTok, Netflix) and media feeds.",
         specs: [
-            { label: "IP Address", val: "10.0.3.50" },
-            { label: "Transport Port", val: "TCP 443 / QUIC" },
-            { label: "Service Class", val: "Elastic / Adaptive Rate" }
+            { label: "Transport Port", val: "TCP/UDP 443 (QUIC)" },
+            { label: "Service Class", val: "Elastic / Meter-Capped" }
         ],
-        note: "Adaptive streaming tolerates buffering. Throttled during exam peak periods so academic LMS and Zoom streams maintain peak SLA."
+        note: "Adaptive streaming tolerates rate shaping. Policed by OpenFlow Meter #4 during congestion so Queue 1/2 traffic maintains full SLA."
     },
     h_bulk: {
-        title: "Bulk / P2P File Sharing",
-        badge: "P0.5 Scavenger",
+        title: "Bulk & File Sync Host",
+        badge: "Meter #5 · Weight 0.5",
         badgeClass: "badge-red",
-        role: "Background torrents, system updates, and unmanaged file transfers.",
+        role: "Large file downloads, cloud background sync, OS updates, and P2P transfers.",
         specs: [
-            { label: "IP Address", val: "10.0.3.80" },
-            { label: "Transport Port", val: "TCP/UDP Dynamic" },
-            { label: "Service Class", val: "Scavenger Class" }
+            { label: "Transport Port", val: "TCP/UDP 6881 / Dynamic" },
+            { label: "Service Class", val: "Scavenger / Meter-Capped" }
         ],
-        note: "Lowest priority traffic. First to be rate-limited by OpenFlow meter bands (OFPMeterMod) when aggregate ingress demand exceeds 100 Mbps capacity."
+        note: "Lowest priority traffic (W: 0.5). First to be rate-limited by OpenFlow Meter #5 (OFPMBT_DROP) when total demand exceeds link capacity."
     }
 };
 
 const linkMeta = {
     "s1_core-gw": {
         title: "Core WAN Uplink (Bottleneck)",
-        badge: "100.0 Mbps Capacity",
+        badge: "Egress Trunk",
         badgeClass: "badge-red",
         specs: [
-            { label: "Link Capacity", val: "100.0 Mbps Full-Duplex" },
-            { label: "Switch Port", val: "Switch s1 eth0 -> GW" },
+            { label: "Switch Port", val: "Switch s1 eth0 -> Gateway" },
             { label: "Contention Point", val: "Core Aggregation Egress" }
         ],
-        note: "The primary optimization target. Under SDN-LP, the SciPy HiGHS solver dynamically allocates this 100 Mbps capacity according to flow priority weights."
+        note: "The primary optimization target. Under SDN-LP, the SciPy HiGHS solver dynamically allocates egress capacity according to flow priority weights."
     },
     "s2_acad-s1_core": {
-        title: "Academic Distribution Trunk",
-        badge: "Port p1 · High Priority",
+        title: "Priority Distribution Trunk",
+        badge: "Port p1 · Queue 1",
         badgeClass: "badge-green",
         specs: [
-            { label: "Source Switch", val: "Switch s2 (Academic)" },
-            { label: "Ingress Port", val: "Switch s1 Port 1" }
+            { label: "Source Switch", val: "Switch s2 (Priority)" },
+            { label: "Ingress Port", val: "Switch s1 Port p1" }
         ],
-        note: "Protected trunk line carrying LMS and Zoom traffic with guaranteed scheduling priority over student dorm traffic."
+        note: "Protected trunk line carrying Web & Cloud and Video/VoIP traffic with strict scheduling priority."
     },
     "s3_admn-s1_core": {
-        title: "Administrative Trunk",
-        badge: "Port p2 · Standard Priority",
+        title: "Services Distribution Trunk",
+        badge: "Port p2 · Queue 2",
         badgeClass: "badge-blue",
         specs: [
-            { label: "Source Switch", val: "Switch s3 (Admin)" },
-            { label: "Ingress Port", val: "Switch s1 Port 2" }
+            { label: "Source Switch", val: "Switch s3 (Services)" },
+            { label: "Ingress Port", val: "Switch s1 Port p2" }
         ],
-        note: "Carries enterprise data flows and MIS transactions with reserved bandwidth allocation."
+        note: "Carries workstation and system service flows with reserved SLA bandwidth allocation."
     },
     "s4_dorm-s1_core": {
-        title: "Student Residential Trunk",
-        badge: "Port p3 · Rate-Controlled",
+        title: "Client & Media Trunk",
+        badge: "Port p3 · Meter-Policed",
         badgeClass: "badge-amber",
         specs: [
-            { label: "Source Switch", val: "Switch s4 (Student)" },
-            { label: "Ingress Port", val: "Switch s1 Port 3" }
+            { label: "Source Switch", val: "Switch s4 (Clients)" },
+            { label: "Ingress Port", val: "Switch s1 Port p3" }
         ],
-        note: "Subject to dynamic meter band throttling whenever total campus ingress demand exceeds 100 Mbps capacity."
+        note: "Subject to dynamic OpenFlow meter band throttling whenever total ingress demand exceeds link capacity."
     },
     "h_lms-s2_acad": {
-        title: "LMS Server Access Link",
-        badge: "Port eth1 · 100M Duplex",
+        title: "Priority Host Access Link (eth1)",
+        badge: "Switch s2 · eth1",
         badgeClass: "badge-green",
         specs: [
             { label: "Interface", val: "Switch s2 eth1" },
-            { label: "Flow ID", val: "f_lms (10.0.1.15)" }
+            { label: "Flow Class", val: "f_lms (Queue 1 • W: 5.0)" }
         ],
-        note: "Dedicated server link connecting Moodle / Canvas LMS to academic distribution."
+        note: "High-priority access link mapped to OpenFlow Queue 1 and Meter #1."
     },
     "h_video-s2_acad": {
-        title: "Zoom Node Access Link",
-        badge: "Port eth2 · 100M Duplex",
+        title: "Video/VoIP Access Link (eth2)",
+        badge: "Switch s2 · eth2",
         badgeClass: "badge-cyan",
         specs: [
             { label: "Interface", val: "Switch s2 eth2" },
-            { label: "Flow ID", val: "f_video (10.0.1.25)" }
+            { label: "Flow Class", val: "f_video (Queue 1 • W: 4.5)" }
         ],
-        note: "Interactive video conference feed connecting classroom Zoom systems to switch s2."
+        note: "Low-jitter real-time media access link mapped to OpenFlow Queue 1 and Meter #2."
     },
     "h_admin-s3_admn": {
-        title: "MIS Portal Access Link",
-        badge: "Port eth1 · 100M Duplex",
+        title: "Services Access Link (eth1)",
+        badge: "Switch s3 · eth1",
         badgeClass: "badge-blue",
         specs: [
             { label: "Interface", val: "Switch s3 eth1" },
-            { label: "Flow ID", val: "f_admin (10.0.2.10)" }
+            { label: "Flow Class", val: "f_admin (Queue 2 • W: 3.0)" }
         ],
-        note: "Administrative server link handling student information and enterprise databases."
+        note: "Assured service access link mapped to OpenFlow Queue 2 and Meter #3."
     },
     "h_stream-s4_dorm": {
-        title: "Streaming Access Link",
-        badge: "Port eth1 · 100M Duplex",
+        title: "Media Stream Access Link (eth1)",
+        badge: "Switch s4 · eth1",
         badgeClass: "badge-amber",
         specs: [
             { label: "Interface", val: "Switch s4 eth1" },
-            { label: "Flow ID", val: "f_stream (10.0.3.50)" }
+            { label: "Flow Class", val: "f_stream (Meter #4 • W: 1.0)" }
         ],
-        note: "Student residential link carrying streaming media traffic into switch s4."
+        note: "Best-effort media streaming link policed by OpenFlow Meter #4."
     },
     "h_bulk-s4_dorm": {
-        title: "Bulk/P2P Access Link",
-        badge: "Port eth2 · 100M Duplex",
+        title: "Bulk Transfer Access Link (eth2)",
+        badge: "Switch s4 · eth2",
         badgeClass: "badge-red",
         specs: [
             { label: "Interface", val: "Switch s4 eth2" },
-            { label: "Flow ID", val: "f_bulk (10.0.3.80)" }
+            { label: "Flow Class", val: "f_bulk (Meter #5 • W: 0.5)" }
         ],
-        note: "Scavenger traffic link carrying large downloads and torrents into switch s4."
+        note: "Scavenger bulk traffic link policed by OpenFlow Meter #5."
     }
 };
 
@@ -374,16 +365,24 @@ function generateTooltipHtml(hit) {
             note: "Active OpenFlow network element."
         };
 
+        let ttTitle = meta.title;
+        let ttBadge = meta.badge;
+        let ttNote = meta.note;
         let rowsHtml = "";
         if (n.liveDevice && currentTrafficSource === "LIVE_HOST") {
             const d = n.liveDevice;
-            rowsHtml += `<div class="tt-row"><span>Connected Device:</span><strong>${d.device_name || d.vendor}</strong></div>`;
-            rowsHtml += `<div class="tt-row"><span>Network Label:</span><strong>${d.hostname}</strong></div>`;
+            ttTitle = d.device_name || d.vendor;
+            ttBadge = d.qos_slice || meta.badge;
+            const appsStr = Array.isArray(d.active_apps) && d.active_apps.length ? d.active_apps.join(", ") : "HTTPS / QUIC";
+            ttNote = `Live connected device on ${d.ssid || 'Wi-Fi'} mapped to OpenFlow port ${d.switch_port || 's1'}.`;
+            rowsHtml += `<div class="tt-row"><span>Active Apps:</span><strong>${appsStr}</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>IPv4 Address:</span><strong>${d.ip}</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>MAC Address:</span><strong>${d.mac}</strong></div>`;
-            rowsHtml += `<div class="tt-row"><span>Ping Latency:</span><strong style="color:#059669;">ONLINE • ${d.rtt_ms} ms</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Status &amp; Ping:</span><strong style="color:${d.status === 'BLOCKED' ? '#dc2626' : '#059669'};">${d.status || 'ONLINE'} • ${d.rtt_ms} ms</strong></div>`;
         } else if (n.id === "gw" && currentTrafficSource === "LIVE_HOST" && latestLiveHost) {
             const wlan = latestLiveHost.wlan_info || {};
+            ttTitle = `WAN Gateway (${wlan.ssid || 'Router'})`;
+            ttBadge = `${currentLinkCapacity.toFixed(1)} Mbps Cap`;
             rowsHtml += `<div class="tt-row"><span>Gateway IP:</span><strong>${latestLiveHost.gateway_ip || '192.168.254.254'}</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>Wi-Fi SSID:</span><strong>${wlan.ssid || 'Local Wi-Fi'} (${wlan.radio_type || '802.11ax'})</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>Bandwidth Cap:</span><strong>${currentLinkCapacity.toFixed(1)} Mbps Full Duplex</strong></div>`;
@@ -418,11 +417,11 @@ function generateTooltipHtml(hit) {
 
         return `
             <div class="tt-header">
-                <span class="tt-title">${meta.title}</span>
-                <span class="tt-badge ${meta.badgeClass}">${meta.badge}</span>
+                <span class="tt-title">${ttTitle}</span>
+                <span class="tt-badge ${meta.badgeClass}">${ttBadge}</span>
             </div>
             ${rowsHtml}
-            <div class="tt-desc">${meta.note}</div>
+            <div class="tt-desc">${ttNote}</div>
         `;
     }
 
@@ -1417,12 +1416,16 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
             if (idx < nonGwDevices.length) {
                 const dev = nonGwDevices[idx];
                 const lastOctet = dev.ip.split(".").pop();
-                const label = dev.is_self ? `This PC (.${lastOctet})` : `Device .${lastOctet}`;
+                let shortBrand = (dev.device_name || dev.vendor || `Device`).replace(/\s*\(\.\d+\)$/, "");
+                if (shortBrand.includes("ASUS / Intel PC")) shortBrand = "This PC";
+                else if (shortBrand.includes("Android / iOS")) shortBrand = "Phone";
+                else if (shortBrand.length > 14) shortBrand = shortBrand.slice(0, 14);
+                const label = `${shortBrand} (.${lastOctet})`;
                 nodes[hKey].name = label;
                 nodes[hKey].sub = dev.ip;
                 nodes[hKey].liveDevice = dev;
                 if (pillEl) {
-                    pillEl.textContent = `Host .${lastOctet} • W: ${weights[fid]}`;
+                    pillEl.textContent = `${label} • W: ${weights[fid]}`;
                 }
             }
         });
