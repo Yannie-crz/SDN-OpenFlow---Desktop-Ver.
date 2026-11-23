@@ -45,8 +45,51 @@ BULK_PROCESSES = {
 BULK_PORTS = {20, 21, 445, 6881, 6882, 6883, 6889, 27015, 27036}
 
 STREAM_PROCESSES = {"spotify.exe", "vlc.exe", "netflix.exe"}
-STREAM_DOMAINS = ("googlevideo", "youtube", "ytimg", "netflix", "nflxvideo", "spotify", "scdn", "ttvnw", "twitch", "fbcdn", " tiktok")
+STREAM_DOMAINS = ("googlevideo", "youtube", "ytimg", "netflix", "nflxvideo", "spotify", "scdn", "ttvnw", "twitch", "fbcdn", "tiktok", "byteoversea")
 ACADEMIC_DOMAINS = ("edu", "scholar", "canvas", "moodle", "instructure", "github", "githubusercontent", "stackoverflow", "cloudflare", "1e100.net", "google", "microsoft", "office", "openai", "anthropic")
+
+APP_SIGNATURE_CATALOG: List[Tuple[Tuple[str, ...], str, str]] = [
+    (("tiktok", "tiktokv", "byteoversea", "musical.ly"), "TikTok", "f_stream"),
+    (("googlevideo", "youtube", "youtu.be", "ytimg"), "YouTube", "f_stream"),
+    (("netflix", "nflxvideo", "nflxso"), "Netflix", "f_stream"),
+    (("fbcdn", "facebook", "messenger", "fbsbx"), "Facebook", "f_stream"),
+    (("instagram", "cdninstagram"), "Instagram", "f_stream"),
+    (("spotify", "scdn.co"), "Spotify", "f_stream"),
+    (("twitch", "ttvnw"), "Twitch", "f_stream"),
+    (("discord", "discordapp", "discord.gg"), "Discord", "f_video"),
+    (("zoom", "zoomgov"), "Zoom", "f_video"),
+    (("teams.microsoft", "skype", "lync"), "MS Teams", "f_video"),
+    (("meet.google",), "Google Meet", "f_video"),
+    (("whatsapp", "wa.me"), "WhatsApp", "f_video"),
+    (("telegram", "t.me"), "Telegram", "f_video"),
+    (("roblox", "rbxcdn"), "Roblox", "f_bulk"),
+    (("steampowered", "steamcommunity", "steamserver", "valve"), "Steam", "f_bulk"),
+    (("moonton", "mobilelegends", "mlbb", "riotgames", "valorant", "genshin"), "Online Gaming", "f_video"),
+    (("github", "githubusercontent", "gitlab"), "GitHub", "f_admin"),
+    (("openai", "chatgpt", "anthropic", "claude", "gemini.google"), "AI Assistant", "f_lms"),
+    (("canvas", "moodle", "instructure", "scholar", ".edu", "chmsu"), "Academic LMS", "f_lms"),
+    (("office", "live.com", "outlook", "sharepoint", "onedrive"), "Microsoft 365", "f_lms"),
+    (("1e100.net", "google", "gstatic", "googleapis"), "Google Web", "f_lms"),
+    (("cloudflare", "akamai", "fastly", "amazonaws", "azure"), "Cloud HTTPS", "f_lms"),
+]
+
+PROCESS_FRIENDLY_NAMES: Dict[str, str] = {
+    "brave.exe": "Brave Browser",
+    "chrome.exe": "Google Chrome",
+    "msedge.exe": "Microsoft Edge",
+    "firefox.exe": "Firefox",
+    "code.exe": "VS Code",
+    "spotify.exe": "Spotify",
+    "discord.exe": "Discord",
+    "zoom.exe": "Zoom",
+    "teams.exe": "MS Teams",
+    "ms-teams.exe": "MS Teams",
+    "steam.exe": "Steam",
+    "steamwebhelper.exe": "Steam",
+    "onedrive.exe": "OneDrive",
+    "python.exe": "SDN Controller",
+    "git.exe": "Git",
+}
 
 
 class LiveHostNetworkEngine:
@@ -77,6 +120,11 @@ class LiveHostNetworkEngine:
         # Per-device SDN policy overrides: ip -> 'f_lms' | 'f_video' | 'f_admin' | 'f_stream' | 'f_bulk' | 'BLOCK'
         self.device_policies: Dict[str, str] = {}
         self.os_qos_enforcement_status: Dict[str, str] = {}
+        # Live detected applications & services per device IP: ip -> List[str] (e.g. ['YouTube', 'Discord', 'Brave Browser'])
+        self.device_active_apps: Dict[str, List[str]] = {}
+        # Live per-device connection entries for Hotspot/LAN clients: ip -> List[Dict[str, Any]]
+        self.device_active_flows: Dict[str, List[Dict[str, Any]]] = {}
+        self.cached_dns_domains: List[str] = []
         self._mac_vendor_api_cache: Dict[str, str] = {}
         self.lan_scan_in_progress = False
         self._lan_scan_lock = threading.Lock()
@@ -146,7 +194,9 @@ class LiveHostNetworkEngine:
         }
 
         self._start_tcp_sink_server()
+        self._start_dpi_sniffer_if_available()
         self._measure_internet_rtt()
+        self._refresh_dns_cache_apps()
         self._scan_active_host_connections()
 
         # Populate initial ARP cache immediately (non-blocking), then launch Stage-1 and Stage-2 SendARP sweeps
@@ -736,7 +786,8 @@ class LiveHostNetworkEngine:
                     "switch_port": sw_port,
                     "qos_slice": qos_slice,
                     "flow_id": fid,
-                    "os_enforcement": self.os_qos_enforcement_status.get(ip_addr, "OpenFlow Active")
+                    "os_enforcement": self.os_qos_enforcement_status.get(ip_addr, "OpenFlow Active"),
+                    "active_apps": self.device_active_apps.get(ip_addr, ["WAN Router"] if is_gw else (["Idle / Standby"] if not is_self else ["Brave / Web", "SDN Controller"]))
                 })
 
             with self._lock:
@@ -894,10 +945,130 @@ class LiveHostNetworkEngine:
         while self._bg_running:
             self._scan_active_host_connections()
             self._measure_internet_rtt()
+            if tick % 3 == 0:
+                self._refresh_dns_cache_apps()
             if tick % 10 == 0:
                 self.scan_lan_devices(active_sweep=(tick % 30 == 0))
             tick += 1
             time.sleep(2.0)
+
+    @staticmethod
+    def _match_app_signature(domain_or_host: str, proc_name: str = "") -> Optional[Tuple[str, str]]:
+        """Matches a domain name, TLS SNI, or process name against APP_SIGNATURE_CATALOG -> (AppLabel, FlowID)."""
+        d = (domain_or_host or "").lower()
+        p = (proc_name or "").lower()
+        if d:
+            for keywords, app_label, flow_id in APP_SIGNATURE_CATALOG:
+                if any(k in d for k in keywords):
+                    return app_label, flow_id
+        if p in PROCESS_FRIENDLY_NAMES:
+            friendly = PROCESS_FRIENDLY_NAMES[p]
+            fid = "f_video" if p in VIDEO_CONF_PROCESSES else ("f_stream" if p in STREAM_PROCESSES else ("f_admin" if p in ADMIN_PROCESSES else ("f_bulk" if p in BULK_PROCESSES else "f_lms")))
+            return friendly, fid
+        return None
+
+    def _refresh_dns_cache_apps(self):
+        """
+        Inspects Windows OS DNS Resolver Cache (`ipconfig /displaydns`) and WinNAT active sessions
+        to identify live web services & apps (YouTube, TikTok, Facebook, Discord, Netflix, AI, LMS)
+        recently resolved on this PC or via Windows Mobile Hotspot DNS proxy.
+        """
+        detected_services: List[str] = []
+        seen = set()
+        try:
+            out = subprocess.check_output(
+                ["ipconfig", "/displaydns"],
+                text=True,
+                timeout=1.8,
+                errors="ignore",
+                stderr=subprocess.DEVNULL
+            )
+            for line in out.splitlines():
+                if "Record Name" in line and ":" in line:
+                    dom = line.split(":", 1)[1].strip().lower()
+                    match = self._match_app_signature(dom)
+                    if match and match[0] not in seen:
+                        seen.add(match[0])
+                        detected_services.append(match[0])
+        except Exception:
+            pass
+        if detected_services:
+            with self._lock:
+                self.cached_dns_domains = detected_services[:8]
+
+        # Also query Windows NAT active sessions (`Get-NetNatSession`) when Mobile Hotspot is active
+        try:
+            hs_info = self._detect_hotspot_nic()
+            if hs_info:
+                ps_nat = "Get-NetNatSession -ErrorAction SilentlyContinue | Select-Object -First 40 InternalSourceAddress,ExternalDestinationAddress,ExternalDestinationPort,Protocol | ForEach-Object { Write-Output ($_.InternalSourceAddress + '|' + $_.ExternalDestinationAddress + '|' + $_.ExternalDestinationPort + '|' + $_.Protocol) }"
+                nat_out = subprocess.check_output(
+                    ["powershell", "-NoProfile", "-Command", ps_nat],
+                    text=True,
+                    timeout=1.8,
+                    errors="ignore",
+                    stderr=subprocess.DEVNULL
+                )
+                per_ip_apps: Dict[str, List[str]] = {}
+                for row in nat_out.splitlines():
+                    if "|" not in row:
+                        continue
+                    parts = row.strip().split("|")
+                    if len(parts) < 3:
+                        continue
+                    src_ip, dst_ip, dst_port_str = parts[0].strip(), parts[1].strip(), parts[2].strip()
+                    host = self._resolve_hostname_async(dst_ip)
+                    sig = self._match_app_signature(host)
+                    app_lbl = sig[0] if sig else (f"HTTPS ({host[:18]})" if dst_port_str == "443" else f"Port {dst_port_str}")
+                    lst = per_ip_apps.setdefault(src_ip, [])
+                    if app_lbl not in lst:
+                        lst.append(app_lbl)
+                with self._lock:
+                    for sip, alst in per_ip_apps.items():
+                        self.device_active_apps[sip] = alst[:4]
+                        for d in self.lan_devices:
+                            if d.get("ip") == sip:
+                                d["active_apps"] = alst[:4]
+        except Exception:
+            pass
+
+    def _start_dpi_sniffer_if_available(self):
+        """
+        Starts a lightweight raw IPv4 packet header / DNS / TLS SNI inspector on the active Wi-Fi and
+        Hotspot interfaces (when elevated privileges allow `SIO_RCVALL`) to detect live apps per device IP.
+        """
+        def sniffer_worker(bind_ip: str):
+            try:
+                raw_sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IP)
+                raw_sock.bind((bind_ip, 0))
+                raw_sock.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
+                raw_sock.ioctl(socket.SIO_RCVALL, socket.RCVALL_ON)
+                while getattr(self, "_bg_running", True):
+                    pkt, _ = raw_sock.recvfrom(2048)
+                    if len(pkt) < 28:
+                        continue
+                    src_ip = socket.inet_ntoa(pkt[12:16])
+                    dst_ip = socket.inet_ntoa(pkt[16:20])
+                    # Extract printable ASCII domain strings from DNS queries (UDP 53) or TLS ClientHello SNI (TCP 443)
+                    ascii_text = "".join(chr(b) if 32 <= b <= 126 else "." for b in pkt[28:320]).lower()
+                    sig = self._match_app_signature(ascii_text)
+                    if sig:
+                        app_name, _ = sig
+                        for target_ip in (src_ip, dst_ip):
+                            if target_ip.startswith("192.168.") or target_ip.startswith("10."):
+                                with self._lock:
+                                    cur = self.device_active_apps.setdefault(target_ip, [])
+                                    if app_name not in cur:
+                                        cur.insert(0, app_name)
+                                        del cur[4:]
+                                    for d in self.lan_devices:
+                                        if d.get("ip") == target_ip:
+                                            d["active_apps"] = list(cur)
+            except Exception:
+                pass
+
+        for ip_candidate in {self.active_nic_ip, "192.168.137.1"}:
+            if ip_candidate and not ip_candidate.startswith("127."):
+                threading.Thread(target=sniffer_worker, args=(ip_candidate,), daemon=True).start()
 
     def _measure_internet_rtt(self):
         """Measures real TCP handshake RTT to upstream DNS/Edge gateways or local default gateway."""
@@ -1070,11 +1241,14 @@ class LiveHostNetworkEngine:
 
                 is_external = not (rip.startswith("127.") or rip == "0.0.0.0" or rip == "::1")
                 display_remote = f"{hostname}:{rport}" if hostname != rip else f"{rip}:{rport}"
+                sig_match = self._match_app_signature(hostname, pname)
+                service_label = sig_match[0] if sig_match else ("HTTPS Web" if rport == 443 else ("DNS Query" if rport == 53 else cls_info["flow_name"]))
 
                 active_list.append({
                     "is_external": is_external,
                     "pid": pid,
                     "process": pname,
+                    "service": service_label,
                     "protocol": proto,
                     "local_endpoint": f"{lip}:{lport}",
                     "remote_endpoint": display_remote,
@@ -1101,10 +1275,13 @@ class LiveHostNetworkEngine:
                         cls_info = self._classify_socket(pname, proto, 0, rport, self.active_nic_ip, "")
                         fid = cls_info["flow_id"]
                         counts[fid] = counts.get(fid, 0) + 1
+                        sig_match = self._match_app_signature("", pname)
+                        service_label = sig_match[0] if sig_match else cls_info["flow_name"]
                         active_list.append({
                             "is_external": True,
                             "pid": p.info["pid"],
                             "process": pname,
+                            "service": service_label,
                             "protocol": proto,
                             "local_endpoint": f"{self.active_nic_ip}",
                             "remote_endpoint": f"Port {rport} ({cls_info['flow_id']})",
@@ -1141,9 +1318,50 @@ class LiveHostNetworkEngine:
                 pass
 
         with self._lock:
-            self.classified_connections = active_list[:25]
+            self.classified_connections = active_list[:30]
             self.category_connection_counts = counts
             self.category_io_weights = cat_io_deltas
+
+            # Aggregate real active applications & web services for This PC and any peer LAN/Hotspot IPs
+            pc_apps: List[str] = []
+            peer_ip_apps: Dict[str, List[str]] = {}
+            for conn_item in active_list:
+                p_raw = conn_item.get("process", "")
+                r_ep = conn_item.get("remote_endpoint", "")
+                r_host = r_ep.split(":")[0] if ":" in r_ep else r_ep
+                sig = self._match_app_signature(r_host, p_raw)
+                app_tag = sig[0] if sig else PROCESS_FRIENDLY_NAMES.get(p_raw.lower(), p_raw.replace(".exe", ""))
+                if app_tag and app_tag not in ("svchost", "System", "Idle") and app_tag not in pc_apps:
+                    pc_apps.append(app_tag)
+
+                # If this socket connects to a local LAN or Hotspot client IP, attribute the service to that device IP
+                if r_host.startswith("192.168.") and r_host != self.active_nic_ip:
+                    p_list = peer_ip_apps.setdefault(r_host, [])
+                    svc_lbl = "SDN Dashboard (:5050)" if ":5050" in conn_item.get("local_endpoint", "") else app_tag
+                    if svc_lbl not in p_list:
+                        p_list.append(svc_lbl)
+
+            for dns_app in self.cached_dns_domains:
+                if dns_app not in pc_apps:
+                    pc_apps.append(dns_app)
+
+            if pc_apps:
+                self.device_active_apps[self.active_nic_ip] = pc_apps[:5]
+            for peer_ip, p_apps in peer_ip_apps.items():
+                existing = self.device_active_apps.get(peer_ip, [])
+                merged = list(dict.fromkeys(p_apps + existing))
+                self.device_active_apps[peer_ip] = merged[:4]
+
+            for d in self.lan_devices:
+                dip = d.get("ip", "")
+                if d.get("is_gateway"):
+                    d["active_apps"] = ["WAN Fiber Gateway", "DNS / NAT Forwarder"]
+                elif d.get("is_self"):
+                    d["active_apps"] = self.device_active_apps.get(dip, pc_apps[:5] or ["Brave Browser", "SDN Controller"])
+                else:
+                    is_hs = dip.startswith("192.168.137.")
+                    fallback = ["Hotspot NAT Routing"] if is_hs else ["HTTPS / QUIC (Router-Switched)"]
+                    d["active_apps"] = self.device_active_apps.get(dip) or fallback
 
     def sample_host_telemetry(self, force: bool = False) -> Dict[str, Any]:
         """Samples real physical NIC byte/packet counters and attributes real Mbps across the 5 flow classes."""

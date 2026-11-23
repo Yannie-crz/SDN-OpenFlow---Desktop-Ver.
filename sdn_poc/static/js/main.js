@@ -1363,19 +1363,29 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                     `;
                 }
 
+                const appsList = Array.isArray(d.active_apps) && d.active_apps.length > 0
+                    ? d.active_apps
+                    : (d.is_gateway ? ["WAN Gateway"] : (d.is_self ? ["Brave / Web", "SDN Controller"] : ["HTTPS / QUIC"]));
+                const appsPillsHtml = appsList.slice(0, 3).map(appName => {
+                    const isIsolated = appName.includes("Router-Switched");
+                    const pillCls = isIsolated ? "app-service-pill muted" : (d.is_self ? "app-service-pill active-app" : "app-service-pill");
+                    const clickAttr = d.is_self ? `onclick="switchLiveView('sockets')" style="cursor:pointer;" title="Click to inspect live sockets for ${appName}"` : `title="Detected service/traffic on ${d.ip}"`;
+                    return `<span class="${pillCls}" ${clickAttr}>${appName}</span>`;
+                }).join("");
+
                 tr.innerHTML = `
                     <td class="col-dev-name">
                         <div class="dev-title-row">
                             <strong class="dev-title-text" title="${devTitle}">${devTitle}</strong>${editBtnHtml}
                         </div>
-                        <span class="mono dev-sub-text" title="${d.hostname}">${d.hostname}</span>
+                        <span class="mono dev-sub-text" title="MAC: ${d.mac} • ${d.hostname}">${d.mac}</span>
+                    </td>
+                    <td class="col-dev-apps">
+                        <div class="dev-apps-wrap">${appsPillsHtml}</div>
                     </td>
                     <td class="col-dev-ip">
                         <span class="mono dev-ip-text">${d.ip}</span>
-                        <span class="mono dev-mac-text">${d.mac}</span>
-                    </td>
-                    <td class="col-dev-status">
-                        <span class="status-tag ${tagColor}" style="white-space:nowrap;">${statusText}</span>
+                        <span class="status-tag ${tagColor}" style="white-space:nowrap;font-size:9.5px;padding:1px 5px;margin-top:2px;display:inline-block;">${statusText}</span>
                     </td>
                     <td class="col-dev-qos">${qosCellHtml}</td>
                 `;
@@ -1438,18 +1448,22 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
         return;
     }
 
-    liveHost.classified_connections.slice(0, 14).forEach(c => {
+    liveHost.classified_connections.slice(0, 18).forEach(c => {
         const tr = document.createElement("tr");
         const isAcad = c.category === "academic" || c.category === "admin";
         const badgeCls = isFifo
             ? "status-tag degraded"
             : (isAcad ? "status-tag" : "status-tag neutral");
         const qLabel = isFifo
-            ? "FIFO Shared Buffer (Unmetered)"
+            ? "FIFO Shared Buffer"
             : `${c.queue} • ${c.meter}`;
+        const svcBadge = c.service ? `<span class="app-service-pill active-app" style="margin-left:5px;">${c.service}</span>` : "";
 
         tr.innerHTML = `
-            <td><strong>${c.process}</strong> <span class="mono" style="color:#64748b;font-size:10.5px;">(${c.pid})</span></td>
+            <td>
+                <strong>${c.process}</strong> <span class="mono" style="color:#64748b;font-size:10.5px;">(${c.pid})</span>
+                ${svcBadge}
+            </td>
             <td><span class="mono">${c.protocol} ${c.remote_endpoint}</span></td>
             <td><span class="tag-cell">${c.flow_name} (P${c.priority})</span></td>
             <td><span class="${badgeCls}">${qLabel}</span></td>

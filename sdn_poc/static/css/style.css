@@ -1349,6 +1349,43 @@ body {
     white-space: nowrap;
 }
 
+.col-dev-apps {
+    max-width: 195px;
+}
+
+.dev-apps-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+}
+
+.app-service-pill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    white-space: nowrap;
+}
+
+.app-service-pill.active-app {
+    background: #ecfdf5;
+    color: #047857;
+    border-color: #a7f3d0;
+}
+
+.app-service-pill.muted {
+    background: #f8fafc;
+    color: #64748b;
+    border-color: #e2e8f0;
+    font-weight: 500;
+}
+
 .dev-ip-text {
     display: block;
     font-weight: 600;
