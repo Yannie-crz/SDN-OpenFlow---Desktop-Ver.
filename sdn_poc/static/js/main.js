@@ -1330,50 +1330,54 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 const tr = document.createElement("tr");
                 const isBlocked = d.status === "BLOCKED" || d.flow_id === "BLOCK";
                 const tagColor = isBlocked ? "degraded" : (d.is_gateway ? "neutral" : "");
-                const statusText = isBlocked ? "BLOCKED • DROP" : `ONLINE • ${d.rtt_ms} ms`;
+                const statusText = isBlocked ? "BLOCKED" : `ONLINE • ${d.rtt_ms}ms`;
                 const devTitle = d.device_name || d.vendor;
                 const safeTitle = devTitle.replace(/'/g, "");
                 const editBtnHtml = (!d.is_gateway && !d.is_self)
-                    ? ` <button onclick="promptDeviceBrand('${d.mac}', '${d.ip}', '${safeTitle}')" style="border:none;background:none;color:#0284c7;cursor:pointer;font-size:10.5px;text-decoration:underline;padding:0 4px;" title="Set phone brand name (for phones hiding brand via Randomized MAC)">[Name]</button>`
+                    ? `<button onclick="promptDeviceBrand('${d.mac}', '${d.ip}', '${safeTitle}')" class="device-name-edit-btn" title="Set phone brand name (for phones using Randomized MAC)">[Name]</button>`
                     : "";
 
                 let qosCellHtml = "";
                 if (d.is_gateway) {
-                    qosCellHtml = `<span class="tag-cell">${d.qos_slice}</span>`;
+                    qosCellHtml = `<span class="tag-cell" style="white-space:nowrap;">${d.qos_slice}</span>`;
                 } else {
                     const curFlow = d.flow_id || "f_lms";
                     const policyOpts = [
                         { val: "f_lms", label: "Q1 • Priority Web (W:5.0)" },
                         { val: "f_video", label: "Q1 • Video/VoIP (W:4.5)" },
                         { val: "f_admin", label: "Q2 • Services (W:3.0)" },
-                        { val: "f_stream", label: "Meter #4 • Stream Cap (W:1.0)" },
-                        { val: "f_bulk", label: "Meter #5 • Bulk Cap (W:0.5)" },
-                        { val: "BLOCK", label: "OFPP_DROP • Block Device" }
+                        { val: "f_stream", label: "Meter #4 • Stream Cap" },
+                        { val: "f_bulk", label: "Meter #5 • Bulk Cap" },
+                        { val: "BLOCK", label: "OFPP_DROP • Block IP" }
                     ];
                     const optsHtml = policyOpts.map(o =>
                         `<option value="${o.val}" ${o.val === curFlow ? "selected" : ""}>${o.label}</option>`
                     ).join("");
                     qosCellHtml = `
-                        <div style="display:flex;align-items:center;gap:4px;">
-                            <select onchange="onDevicePolicyChange('${d.ip}', this.value)" class="mono" style="font-size:10.5px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:4px;background:#f8fafc;color:${isBlocked ? '#dc2626' : '#0f172a'};max-width:145px;cursor:pointer;" title="Assign OpenFlow QoS Queue, Meter Cap, or Drop Rule to ${d.ip}">
+                        <div class="device-qos-controls">
+                            <select onchange="onDevicePolicyChange('${d.ip}', this.value)" class="device-qos-select mono ${isBlocked ? 'blocked' : ''}" title="Assign OpenFlow QoS Queue, Meter Cap, or Drop Rule to ${d.ip}">
                                 ${optsHtml}
                             </select>
-                            <button onclick="runDeviceTransferTest('${d.ip}', '${curFlow}', '${safeTitle}')" class="btn-secondary" style="padding:2px 6px;font-size:10px;height:22px;white-space:nowrap;" title="Transmit a real 512 KB TCP payload shaped by ${d.ip}'s active OpenFlow policy">Test</button>
+                            <button onclick="runDeviceTransferTest('${d.ip}', '${curFlow}', '${safeTitle}')" class="device-qos-test-btn" title="Transmit a real 512 KB TCP payload shaped by ${d.ip}'s active OpenFlow policy">Test</button>
                         </div>
                     `;
                 }
 
                 tr.innerHTML = `
-                    <td>
-                        <strong>${devTitle}</strong>${editBtnHtml}
-                        <span class="mono" style="display:block;color:#64748b;font-size:10.5px;">${d.hostname}</span>
+                    <td class="col-dev-name">
+                        <div class="dev-title-row">
+                            <strong class="dev-title-text" title="${devTitle}">${devTitle}</strong>${editBtnHtml}
+                        </div>
+                        <span class="mono dev-sub-text" title="${d.hostname}">${d.hostname}</span>
                     </td>
-                    <td>
-                        <span class="mono" style="font-weight:600;color:#0f172a;">${d.ip}</span>
-                        <span class="mono" style="display:block;color:#64748b;font-size:10.5px;">${d.mac}</span>
+                    <td class="col-dev-ip">
+                        <span class="mono dev-ip-text">${d.ip}</span>
+                        <span class="mono dev-mac-text">${d.mac}</span>
                     </td>
-                    <td><span class="status-tag ${tagColor}">${statusText}</span></td>
-                    <td>${qosCellHtml}</td>
+                    <td class="col-dev-status">
+                        <span class="status-tag ${tagColor}" style="white-space:nowrap;">${statusText}</span>
+                    </td>
+                    <td class="col-dev-qos">${qosCellHtml}</td>
                 `;
                 devTbody.appendChild(tr);
             });

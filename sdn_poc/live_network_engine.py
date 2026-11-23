@@ -242,8 +242,16 @@ class LiveHostNetworkEngine:
     @staticmethod
     def _infer_brand_from_hostname(hostname: str) -> Optional[str]:
         """Infers device brand/model when a DHCP hostname (e.g. 'Galaxy-A54', 'iPhone', 'Redmi-Note') is available."""
-        h = (hostname or "").lower()
-        if not h or h.startswith("client-") or h.startswith("wlan-client-"):
+        h = (hostname or "").lower().strip()
+        if (
+            not h
+            or h.startswith("client-")
+            or h.startswith("wlan-client-")
+            or "docker.internal" in h
+            or "kubernetes.docker" in h
+            or h == "localhost"
+            or re.match(r"^\d+\.\d+\.\d+\.\d+$", h)
+        ):
             return None
         brand_keywords = [
             (("iphone", "ipad", "macbook", "apple"), "Apple"),
@@ -443,8 +451,8 @@ class LiveHostNetworkEngine:
         # Check IEEE Locally Administered / Randomized Private MAC bit (2nd hex character is 2, 6, A, or E)
         if len(prefix) >= 2 and prefix[1] in ("2", "6", "A", "E"):
             if ttl is not None and ttl > 64 and ttl <= 128:
-                return "Windows PC (Randomized MAC)"
-            return "Android / iOS Phone (Randomized MAC)"
+                return "Windows PC"
+            return "Android / iOS Phone"
 
         # For any globally unique IEEE OUI MAC not in local table, query api.macvendors.com asynchronously
         def fetch_online_oui(p_key: str):
@@ -674,8 +682,12 @@ class LiveHostNetworkEngine:
                         device_label = f"{custom_lbl}{hs_tag} (.{last_oct})"
                     else:
                         device_label = f"{brand_type}{hs_tag} (.{last_oct})"
-                    ttl_tag = f" • Android/iOS (TTL={dev_ttl})" if (dev_ttl and dev_ttl <= 64) else (f" • Windows (TTL={dev_ttl})" if dev_ttl else " • Wi-Fi Client")
-                    sub_label = (hostname if hostname != ip_addr else f"client-{last_oct}.{ssid_name.lower()}") + ttl_tag
+                    clean_host = (
+                        hostname
+                        if (hostname and hostname != ip_addr and "docker.internal" not in hostname.lower())
+                        else f"client-{last_oct}.{ssid_name.lower()}"
+                    )
+                    sub_label = clean_host
 
                 rtt_val = rtt_map.get(ip_addr, 2.5)
 
@@ -756,7 +768,8 @@ class LiveHostNetworkEngine:
         def lookup():
             try:
                 host, _, _ = socket.gethostbyaddr(ip)
-                self._dns_cache[ip] = host
+                if host and "docker.internal" not in host.lower() and "kubernetes.docker" not in host.lower():
+                    self._dns_cache[ip] = host
             except Exception:
                 pass
 
