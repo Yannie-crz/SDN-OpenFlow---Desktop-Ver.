@@ -4,12 +4,15 @@ Proponent: Edrei Josh Cruz (BSIS IV-A, CHMSU)
 Course: MANACQ 413 - Capstone / Systems Acquisition
 """
 
+import csv
+import io
+import json
 import os
 import sys
 import time
 import webbrowser
 from threading import Timer
-from flask import Flask, render_template, jsonify, request, send_from_directory
+from flask import Flask, Response, render_template, jsonify, request, send_from_directory
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -291,36 +294,39 @@ def set_device_policy():
     and triggers Windows Kernel QoS / Firewall enforcement.
     """
     data = request.get_json() or {}
-    ip = (data.get("ip") or "").strip()
+    raw_ip = (data.get("ip") or "").strip()
     policy = (data.get("policy") or "f_lms").strip()
+
+    ip = simulator.live_host.validate_ipv4(raw_ip)
+    if not ip:
+        return jsonify({
+            "success": False,
+            "error": "Invalid IPv4 address."
+        }), 400
 
     lp_res = simulator.last_lp_result or simulator.optimizer.solve(simulator.demands)
     alloc_map = {fl["flow_id"]: fl["allocated"] for fl in lp_res.get("flows", [])}
     alloc_mbps = 0.0 if policy == "BLOCK" else alloc_map.get(policy, round(simulator.link_capacity * 0.2, 2))
 
-    if ip:
-        simulator.live_host.set_device_qos_policy(ip, policy, alloc_mbps)
-        # Transmit a real binary OpenFlow 1.3 FlowMod PDU over 127.0.0.1:6653 for this device's IP
-        flow_idx_map = {"f_lms": (500, 1, 1, 443), "f_video": (490, 2, 1, 3478), "f_admin": (300, 3, 2, 8443), "f_stream": (130, 4, 3, 443), "f_bulk": (140, 5, 3, 6881), "BLOCK": (600, 5, 3, 0)}
-        prio, m_id, q_id, dport = flow_idx_map.get(policy, (130, 4, 3, 443))
-        out_p = 0 if policy == "BLOCK" else 1
-        try:
-            simulator.ofp_channel.send_flow_mod(
-                priority=prio,
-                ip_proto=6,
-                src_ip=ip,
-                dst_ip=ip,
-                dst_port=dport,
-                meter_id=m_id,
-                queue_id=q_id,
-                out_port=out_p
-            )
-        except Exception:
-            pass
-        # Update the flow's src_ip in simulator.flows so the OpenFlow Flow Table reflects the bound device IP
-        for f_obj in simulator.flows:
-            if f_obj.flow_id == policy:
-                f_obj.src_ip = ip
+    simulator.live_host.set_device_qos_policy(ip, policy, alloc_mbps)
+    simulator.state_store.update(device_policies=dict(simulator.live_host.device_policies))
+    # Transmit a real binary OpenFlow 1.3 FlowMod PDU over 127.0.0.1:6653 for this device's IP
+    flow_idx_map = {"f_lms": (550, 1, 1, 443), "f_video": (540, 2, 1, 3478), "f_admin": (350, 3, 2, 8443), "f_stream": (160, 4, 3, 443), "f_bulk": (150, 5, 3, 6881), "BLOCK": (600, 5, 3, 0)}
+    prio, m_id, q_id, dport = flow_idx_map.get(policy, (160, 4, 3, 443))
+    out_p = 0 if policy == "BLOCK" else 1
+    try:
+        simulator.ofp_channel.send_flow_mod(
+            priority=prio,
+            ip_proto=6,
+            src_ip=ip,
+            dst_ip=ip,
+            dst_port=dport,
+            meter_id=m_id,
+            queue_id=q_id,
+            out_port=out_p
+        )
+    except Exception:
+        pass
 
     simulator.last_host_telemetry = simulator.live_host.sample_host_telemetry(force=True)
     telemetry = simulator.recompute()
@@ -338,6 +344,7 @@ def set_device_label():
             simulator.live_host.custom_device_labels[key] = label
         else:
             simulator.live_host.custom_device_labels.pop(key, None)
+        simulator.state_store.update(custom_device_labels=dict(simulator.live_host.custom_device_labels))
         for d in simulator.live_host.lan_devices:
             if d.get("mac") == key or d.get("ip") == key:
                 last_oct = d["ip"].split(".")[-1]
@@ -345,6 +352,44 @@ def set_device_label():
     simulator.last_host_telemetry = simulator.live_host.sample_host_telemetry(force=True)
     telemetry = simulator.recompute()
     return jsonify(_build_full_status_payload(telemetry))
+
+
+@app.route("/api/export_telemetry", methods=["GET"])
+def export_telemetry():
+    """Exports the current controller snapshot (telemetry, flows, meters, devices) as JSON or CSV."""
+    fmt = (request.args.get("format") or "json").lower().strip()
+    payload = _build_full_status_payload()
+    ts = time.strftime("%Y%m%d_%H%M%S")
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["table_id", "priority", "flow_id", "flow_name", "category", "match", "action", "rate_mbps", "packets", "bytes_mb", "meter_id"])
+        for row in payload.get("flow_table", []):
+            writer.writerow([
+                row.get("table_id", 0),
+                row.get("priority", 0),
+                row.get("flow_id", ""),
+                row.get("flow_name", ""),
+                row.get("category", ""),
+                row.get("match", ""),
+                row.get("action", ""),
+                row.get("rate_mbps", 0),
+                row.get("packets", 0),
+                row.get("bytes_mb", 0),
+                row.get("meter_id", ""),
+            ])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=sdn_flow_snapshot_{ts}.csv"}
+        )
+
+    return Response(
+        json.dumps(payload, indent=2),
+        mimetype="application/json",
+        headers={"Content-Disposition": f"attachment; filename=sdn_telemetry_snapshot_{ts}.json"}
+    )
 
 
 def open_browser():
@@ -360,9 +405,8 @@ def open_browser():
 
 if __name__ == "__main__":
     print("=" * 80)
-    print(" Starting CHMSU OpenFlow SDN + LP Controller PoC Dashboard...")
+    print(" Starting OpenFlow 1.3 SDN Controller Console...")
     print(" Local URL: http://127.0.0.1:5050")
-    print(" Proponent: Edrei Josh Cruz (BSIS IV-A, CHMSU) | Course: MANACQ 413")
     print("=" * 80)
     Timer(1.2, open_browser).start()
     app.run(host="0.0.0.0", port=5050, debug=False, threaded=True)

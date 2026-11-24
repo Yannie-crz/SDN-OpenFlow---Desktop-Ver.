@@ -36,6 +36,7 @@ try:
     )
     from sdn_poc.dataplane_engine import RealSocketDataPlaneEngine
     from sdn_poc.live_network_engine import LiveHostNetworkEngine
+    from sdn_poc.state_store import ControllerStateStore
 except ImportError:
     from lp_optimizer import LinearProgrammingOptimizer, get_default_campus_flows
     from openflow_protocol import (
@@ -47,24 +48,32 @@ except ImportError:
     )
     from dataplane_engine import RealSocketDataPlaneEngine
     from live_network_engine import LiveHostNetworkEngine
+    from state_store import ControllerStateStore
 
 
 class NetworkDataPlaneSimulator:
-    def __init__(self, link_capacity_mbps: float = 100.0):
+    def __init__(self, link_capacity_mbps: float = 100.0, state_path: str = None):
         self._sim_lock = threading.RLock()
-        self.link_capacity = link_capacity_mbps
-        self.optimizer = LinearProgrammingOptimizer(link_capacity_mbps=link_capacity_mbps)
+        self.state_store = ControllerStateStore(path=state_path) if state_path else ControllerStateStore()
+        saved = self.state_store.get_all()
+        effective_cap = saved.get("link_capacity_mbps", link_capacity_mbps) if state_path is None else link_capacity_mbps
+        self.link_capacity = effective_cap
+        self.optimizer = LinearProgrammingOptimizer(link_capacity_mbps=effective_cap)
         self.flows = get_default_campus_flows()
 
         # Real UDP Socket Data Plane, TCP OpenFlow 1.3 Control Channel, & Live Host Network Engine
         self.ofp_channel = OpenFlowControlChannel(preferred_port=6653)
-        self.dataplane = RealSocketDataPlaneEngine(link_capacity_mbps=link_capacity_mbps)
-        self.live_host = LiveHostNetworkEngine(link_capacity_mbps=link_capacity_mbps)
+        self.dataplane = RealSocketDataPlaneEngine(link_capacity_mbps=effective_cap)
+        self.live_host = LiveHostNetworkEngine(link_capacity_mbps=effective_cap)
+        if saved.get("custom_device_labels"):
+            self.live_host.custom_device_labels.update(saved["custom_device_labels"])
+        if saved.get("device_policies"):
+            self.live_host.device_policies.update(saved["device_policies"])
         self._installed_meters = set()
         self._installed_flows = set()
 
         # Operational Mode: 'SDN_LP' or 'TRADITIONAL_FIFO'
-        self.mode = "SDN_LP"
+        self.mode = saved.get("mode", "SDN_LP") if saved.get("mode") in ("SDN_LP", "TRADITIONAL_FIFO") else "SDN_LP"
         # Traffic Source: 'LIVE_HOST' (continuous real Wi-Fi & process telemetry) or 'MANUAL'
         self.traffic_source = "LIVE_HOST"
         self.last_host_telemetry = self.live_host.sample_host_telemetry()
@@ -98,6 +107,7 @@ class NetworkDataPlaneSimulator:
             if new_mode in ["SDN_LP", "TRADITIONAL_FIFO"]:
                 mode_changed = (self.mode != new_mode)
                 self.mode = new_mode
+                self.state_store.update(mode=new_mode)
                 self.dataplane.reset_buffer_for_mode(new_mode)
                 if mode_changed and new_mode == "SDN_LP":
                     self._program_openflow_datapath(force_reinstall=False)
@@ -109,6 +119,7 @@ class NetworkDataPlaneSimulator:
             old_cap = self.link_capacity
             cap = max(1.0, float(capacity_mbps))
             self.link_capacity = cap
+            self.state_store.update(link_capacity_mbps=cap)
             self.optimizer.set_link_capacity(cap)
             self.dataplane.set_link_capacity(cap)
             self.live_host.link_capacity_mbps = cap
@@ -394,6 +405,44 @@ class NetworkDataPlaneSimulator:
                         "burst_size": burst_kb
                     }
                 ]
+            })
+
+        # Append dedicated per-device OpenFlow Table 0 rules for explicitly assigned LAN/Hotspot IPs
+        alloc_by_fid = {fl["flow_id"]: fl["allocated"] for fl in flows_info}
+        policy_ofp_map = {
+            "f_lms": (550, 1, 1, "academic", "Priority Web Device"),
+            "f_video": (540, 2, 1, "academic", "Video/VoIP Device"),
+            "f_admin": (350, 3, 2, "admin", "Services Device"),
+            "f_stream": (160, 4, 3, "casual", "Media Stream Device"),
+            "f_bulk": (150, 5, 3, "casual", "Bulk Sync Device"),
+            "BLOCK": (600, 0, 3, "blocked", "Blocked Device"),
+        }
+        with self.live_host._lock:
+            dev_policies = dict(self.live_host.device_policies)
+        for dev_ip, pol in dev_policies.items():
+            if pol not in policy_ofp_map:
+                continue
+            prio, m_id, q_id, cat, label = policy_ofp_map[pol]
+            if pol == "BLOCK":
+                action_str = "DROP (OFPP_DROP)"
+                rate_val = 0.0
+                meter_disp = "Blocked"
+            else:
+                action_str = f"METER:{m_id}, SET_QUEUE:{q_id}, OUTPUT:PORT_1"
+                rate_val = round(alloc_by_fid.get(pol, 0.0), 1)
+                meter_disp = m_id
+            self.flow_table.append({
+                "table_id": 0,
+                "priority": prio,
+                "match": f"eth_type=0x0800, ipv4_src={dev_ip}/32",
+                "action": action_str,
+                "flow_id": pol,
+                "flow_name": f"{label} ({dev_ip})",
+                "category": cat,
+                "packets": self.dataplane.cumulative_matched_packets.get(pol, 0),
+                "bytes_mb": round(self.dataplane.cumulative_matched_bytes.get(pol, 0) / 1_000_000.0, 2),
+                "rate_mbps": rate_val,
+                "meter_id": meter_disp
             })
 
     def run_benchmark(self, trials: int = 50) -> Dict[str, Any]:

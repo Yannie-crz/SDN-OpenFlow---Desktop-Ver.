@@ -9,10 +9,13 @@ env/
 # Ignore root scratch/document files and temporary Office locks
 /*
 !/sdn_poc/
+!/tests/
 !/run_poc.py
 !/run_poc.bat
 !/README.md
 !/README_POC.md
 !/requirements.txt
 !/.gitignore
+sdn_poc/controller_state.json
+sdn_poc/controller_state.json.tmp
 ~$*

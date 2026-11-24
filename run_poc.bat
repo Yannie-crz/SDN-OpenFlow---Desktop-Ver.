@@ -1,10 +1,9 @@
 @echo off
-title CHMSU SDN + Linear Programming PoC Dashboard (Edrei Josh Cruz - MANACQ 413)
+title OpenFlow 1.3 SDN Controller Console - QoS & Traffic Orchestrator
 color 0b
 echo ===============================================================================
-echo   CHMSU OpenFlow SDN + Linear Programming QoS Orchestrator
-echo   Proof-of-Concept Interactive Testbed for Oral Defense Presentation
-echo   Proponent: Edrei Josh Cruz (BSIS IV-A, Lead Systems Architect)
+echo   OpenFlow 1.3 SDN Controller & Linear Programming QoS Orchestrator
+echo   Real-Time Network Traffic Monitor, Device Discovery & Bandwidth Shaper
 echo ===============================================================================
 echo.
 python run_poc.py

@@ -28,7 +28,10 @@
             </div>
         </div>
 
-        <div class="header-right">
+        <div class="header-right" style="display:flex;gap:8px;align-items:center;">
+            <a href="/api/export_telemetry?format=json" class="btn btn-secondary" download title="Download JSON snapshot of telemetry, flow table, meters, and devices">
+                Export Snapshot
+            </a>
             <button id="btn-run-benchmark" class="btn btn-primary" onclick="executeBenchmark()">
                 Run Batch Evaluation (50 Trials)
             </button>

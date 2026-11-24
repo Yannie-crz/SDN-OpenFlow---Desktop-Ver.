@@ -15,7 +15,9 @@ Provides genuine host networking capabilities:
      socket transmission without hardcoded stall constants.
 """
 
+import atexit
 import ctypes
+import ipaddress
 import os
 import re
 import socket
@@ -130,6 +132,10 @@ class LiveHostNetworkEngine:
         # Per-device SDN policy overrides: ip -> 'f_lms' | 'f_video' | 'f_admin' | 'f_stream' | 'f_bulk' | 'BLOCK'
         self.device_policies: Dict[str, str] = {}
         self.os_qos_enforcement_status: Dict[str, str] = {}
+        self._applied_os_rule_ips: set = set()
+        self.is_admin: bool = self._check_is_admin()
+        self.hotspot_active: bool = self._detect_hotspot_nic() is not None
+        atexit.register(self.cleanup_os_qos_rules)
         # Live detected applications & services per device IP: ip -> List[str] (e.g. ['YouTube', 'Discord', 'Brave Browser'])
         self.device_active_apps: Dict[str, List[str]] = {}
         # Live per-device connection entries for Hotspot/LAN clients: ip -> List[Dict[str, Any]]
@@ -1479,7 +1485,10 @@ class LiveHostNetworkEngine:
                 "live_flow_demands_mbps": dict(self.live_flow_demands_mbps),
                 "flood_active": self.flood_active,
                 "flood_measured_mbps": dict(self.flood_measured_mbps),
-                "flood_total_mbps": round(sum(self.flood_measured_mbps.values()), 2)
+                "flood_total_mbps": round(sum(self.flood_measured_mbps.values()), 2),
+                "is_admin": self.is_admin,
+                "hotspot_active": self._detect_hotspot_nic() is not None,
+                "os_qos_enforcement_status": dict(self.os_qos_enforcement_status)
             }
             self._cached_telemetry = result_payload
             return dict(result_payload)
@@ -1528,21 +1537,75 @@ class LiveHostNetworkEngine:
             "allocated_rate_mbps": allocated_rate_mbps
         }
 
+    @staticmethod
+    def _check_is_admin() -> bool:
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    @staticmethod
+    def validate_ipv4(ip: str) -> Optional[str]:
+        """Validates and normalizes a strict IPv4 address string; returns None if invalid."""
+        try:
+            addr = ipaddress.IPv4Address((ip or "").strip())
+            return str(addr)
+        except Exception:
+            return None
+
+    def cleanup_os_qos_rules(self):
+        """Removes any Windows Firewall / NetQosPolicy rules created during this session."""
+        with self._lock:
+            ips = list(self._applied_os_rule_ips)
+            self._applied_os_rule_ips.clear()
+        if not ips or not self.is_admin:
+            return
+        cmds = []
+        for ip in ips:
+            safe_ip = self.validate_ipv4(ip)
+            if not safe_ip:
+                continue
+            rule_q = f"SDN_QOS_{safe_ip.replace('.', '_')}"
+            rule_fw = f"SDN_BLOCK_{safe_ip.replace('.', '_')}"
+            cmds.append(f"Remove-NetQosPolicy -Name '{rule_q}' -Confirm:$false -ErrorAction SilentlyContinue")
+            cmds.append(f"netsh advfirewall firewall delete rule name='{rule_fw}' >$null 2>&1")
+        if cmds:
+            try:
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", "; ".join(cmds)],
+                    capture_output=True,
+                    timeout=3.0
+                )
+            except Exception:
+                pass
+
     def _apply_windows_kernel_qos(self, ip: str, policy: str, rate_mbps: float):
         """
         Attempts to program Windows Kernel QoS Packet Scheduler (pacer.sys NetQosPolicy)
         and Windows Filtering Platform (advfirewall) for traffic routed to/from `ip`.
+        Strictly validates `ip` as IPv4 and checks privilege/exit status instead of assuming success.
         """
-        rule_q = f"SDN_QOS_{ip.replace('.', '_')}"
-        rule_fw = f"SDN_BLOCK_{ip.replace('.', '_')}"
+        safe_ip = self.validate_ipv4(ip)
+        if not safe_ip:
+            with self._lock:
+                self.os_qos_enforcement_status[ip] = "Invalid IP Rejected"
+            return
+
+        if not self.is_admin:
+            with self._lock:
+                self.os_qos_enforcement_status[safe_ip] = "OFP Datapath Active (Run as Admin for OS QoS)"
+            return
+
+        rule_q = f"SDN_QOS_{safe_ip.replace('.', '_')}"
+        rule_fw = f"SDN_BLOCK_{safe_ip.replace('.', '_')}"
         dscp_map = {"f_lms": 46, "f_video": 34, "f_admin": 26, "f_stream": 10, "f_bulk": 0}
         try:
             if policy == "BLOCK":
                 ps_cmd = (
                     f"Remove-NetQosPolicy -Name '{rule_q}' -Confirm:$false -ErrorAction SilentlyContinue; "
                     f"netsh advfirewall firewall delete rule name='{rule_fw}' >$null 2>&1; "
-                    f"netsh advfirewall firewall add rule name='{rule_fw}' dir=in action=block remoteip={ip} >$null 2>&1; "
-                    f"netsh advfirewall firewall add rule name='{rule_fw}' dir=out action=block remoteip={ip} >$null 2>&1"
+                    f"netsh advfirewall firewall add rule name='{rule_fw}' dir=in action=block remoteip={safe_ip} >$null 2>&1; "
+                    f"netsh advfirewall firewall add rule name='{rule_fw}' dir=out action=block remoteip={safe_ip} >$null 2>&1"
                 )
             else:
                 dscp = dscp_map.get(policy, 0)
@@ -1551,18 +1614,22 @@ class LiveHostNetworkEngine:
                 ps_cmd = (
                     f"netsh advfirewall firewall delete rule name='{rule_fw}' >$null 2>&1; "
                     f"Remove-NetQosPolicy -Name '{rule_q}' -Confirm:$false -ErrorAction SilentlyContinue; "
-                    f"New-NetQosPolicy -Name '{rule_q}' -IPDstPrefixMatchCondition '{ip}/32' -DSCPAction {dscp} {throttle_arg} -ErrorAction SilentlyContinue"
+                    f"New-NetQosPolicy -Name '{rule_q}' -IPDstPrefixMatchCondition '{safe_ip}/32' -DSCPAction {dscp} {throttle_arg}"
                 )
-            subprocess.run(
+            proc = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
                 capture_output=True,
-                timeout=2.5
+                timeout=3.0
             )
             with self._lock:
-                self.os_qos_enforcement_status[ip] = "Kernel NetQos + OFP Active"
+                if proc.returncode == 0:
+                    self._applied_os_rule_ips.add(safe_ip)
+                    self.os_qos_enforcement_status[safe_ip] = "Kernel NetQos + OFP Active"
+                else:
+                    self.os_qos_enforcement_status[safe_ip] = "OFP Datapath Active (OS QoS Denied)"
         except Exception:
             with self._lock:
-                self.os_qos_enforcement_status[ip] = "OpenFlow Datapath Active"
+                self.os_qos_enforcement_status[safe_ip] = "OpenFlow Datapath Active"
 
     def execute_real_shaped_transfer(
         self,
