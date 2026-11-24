@@ -1358,8 +1358,11 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 const statusText = isBlocked ? "BLOCKED" : `ONLINE • ${d.rtt_ms}ms${liveRateBadge}`;
                 const devTitle = d.device_name || d.vendor;
                 const safeTitle = devTitle.replace(/'/g, "");
+                const hsBadgeHtml = d.is_hotspot_client
+                    ? `<span class="status-tag" style="font-size:9px;padding:1px 5px;margin-left:4px;white-space:nowrap;">HOTSPOT</span>`
+                    : "";
                 const editBtnHtml = (!d.is_gateway && !d.is_self)
-                    ? `<button onclick="promptDeviceBrand('${d.mac}', '${d.ip}', '${safeTitle}')" class="device-name-edit-btn" title="Set phone brand name (for phones using Randomized MAC)">[Name]</button>`
+                    ? `${hsBadgeHtml}<button onclick="promptDeviceBrand('${d.mac}', '${d.ip}', '${safeTitle}')" class="device-name-edit-btn" title="Set phone brand name (for phones using Randomized MAC)">[Name]</button>`
                     : "";
 
                 let qosCellHtml = "";

@@ -642,11 +642,12 @@ class LiveHostNetworkEngine:
 
                 candidate_ips = [f"{subnet_prefix}{i}" for i in host_ids if f"{subnet_prefix}{i}" != local_ip]
 
-                # If Windows Mobile Hotspot is turned on (e.g. 192.168.137.1), also scan the Hotspot subnet!
+                # If Windows Mobile Hotspot is turned on (e.g. 192.168.137.1), scan the full Hotspot /24 subnet
+                # (Windows ICS assigns random octets across .2-.254, e.g. .128, .140, .211)
                 if hotspot_ip and "." in hotspot_ip:
                     hp = hotspot_ip.split(".")
                     hs_prefix = f"{hp[0]}.{hp[1]}.{hp[2]}."
-                    hs_ids = list(range(2, 60)) + list(range(100, 140)) if fast_dhcp_range_only else list(range(2, 254))
+                    hs_ids = list(range(2, 255))
                     candidate_ips.extend([f"{hs_prefix}{i}" for i in hs_ids if f"{hs_prefix}{i}" != hotspot_ip])
 
                 with ThreadPoolExecutor(max_workers=64) as pool:
@@ -671,13 +672,13 @@ class LiveHostNetworkEngine:
             if local_ip and "." in local_ip and not local_ip.startswith("127."):
                 p = local_ip.split(".")
                 subnet_prefix = f"{p[0]}.{p[1]}.{p[2]}."
-            hs_prefix = ""
+            hs_prefix = "192.168.137."
             if hotspot_ip and "." in hotspot_ip:
                 hp = hotspot_ip.split(".")
                 hs_prefix = f"{hp[0]}.{hp[1]}.{hp[2]}."
 
             try:
-                arp_out = subprocess.check_output(["arp", "-a"], text=True, timeout=1.5, errors="ignore", stderr=subprocess.DEVNULL)
+                arp_out = subprocess.check_output(["arp", "-a"], text=True, timeout=2.5, errors="ignore", stderr=subprocess.DEVNULL)
                 arp_regex = re.compile(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F\-]{17})\s+(\w+)")
                 for match in arp_regex.finditer(arp_out):
                     ip_str, mac_str, _ = match.groups()
@@ -687,11 +688,20 @@ class LiveHostNetworkEngine:
                     first_octet = int(ip_str.split(".")[0])
                     if first_octet >= 224 or ip_str.endswith(".255") or ip_str.endswith(".0"):
                         continue
-                    if subnet_prefix and not ip_str.startswith(subnet_prefix) and not (hs_prefix and ip_str.startswith(hs_prefix)):
+                    if subnet_prefix and not ip_str.startswith(subnet_prefix) and not ip_str.startswith(hs_prefix):
                         continue
-                    if ip_str == hotspot_ip:
+                    if ip_str == hotspot_ip or ip_str == f"{hs_prefix}1":
                         continue
                     discovered_macs.setdefault(ip_str, mac_clean)
+            except Exception:
+                pass
+
+            # Also include any active Hotspot client IPs observed directly by WinDivert
+            try:
+                wd_devs = self.windivert_shaper.get_status().get("devices", {})
+                for wd_ip in wd_devs:
+                    if wd_ip.startswith(hs_prefix) and wd_ip != f"{hs_prefix}1" and wd_ip not in discovered_macs:
+                        discovered_macs[wd_ip] = "02:00:00:00:00:00"
             except Exception:
                 pass
 
@@ -713,9 +723,15 @@ class LiveHostNetworkEngine:
                 ("f_bulk", "s4 • eth2", "Queue 3 • Meter #5", 140),
             ]
 
+            # Sort order: Hotspot clients FIRST (directly controlled by this laptop), then This PC, Gateway, then upstream Wi-Fi peers
             sorted_ips = sorted(
                 discovered_macs.keys(),
-                key=lambda x: (x != gw_ip, x != local_ip, [int(p) for p in x.split(".")])
+                key=lambda x: (
+                    not x.startswith(hs_prefix),
+                    x != local_ip,
+                    x != gw_ip,
+                    [int(p) for p in x.split(".")]
+                )
             )
 
             ssid_name = self.wlan_info.get("ssid", "Wi-Fi")
@@ -799,6 +815,7 @@ class LiveHostNetworkEngine:
                     "ssid": ssid_name,
                     "is_gateway": is_gw,
                     "is_self": is_self,
+                    "is_hotspot_client": bool(not is_gw and not is_self and ip_addr.startswith(hs_prefix)),
                     "rtt_ms": rtt_val,
                     "ttl": ttl_map.get(ip_addr),
                     "status": "BLOCKED" if fid == "BLOCK" else "ONLINE",
