@@ -59,7 +59,15 @@ class NetworkDataPlaneSimulator:
         effective_cap = saved.get("link_capacity_mbps", link_capacity_mbps) if state_path is None else link_capacity_mbps
         self.link_capacity = effective_cap
         self.optimizer = LinearProgrammingOptimizer(link_capacity_mbps=effective_cap)
-        self.flows = get_default_campus_flows()
+        if saved.get("lp_policy"):
+            self.optimizer.update_policy_config(saved["lp_policy"])
+        self.flows = self.optimizer.flows
+
+        # Live controller event & alert log (ring buffer)
+        self.events: List[Dict[str, Any]] = []
+        self.max_events = 60
+        self._last_congested_state = False
+        self._known_device_ips: set = set()
 
         # Real UDP Socket Data Plane, TCP OpenFlow 1.3 Control Channel, & Live Host Network Engine
         self.ofp_channel = OpenFlowControlChannel(preferred_port=6653)
@@ -100,7 +108,42 @@ class NetworkDataPlaneSimulator:
 
         # Initialize and program initial OpenFlow rules
         self._program_openflow_datapath(force_reinstall=True)
+        self.log_event("info", "Controller Started", f"OpenFlow 1.3 control channel ready ({self.link_capacity:.1f} Mbps cap, mode={self.mode}).")
         self.recompute()
+
+    def log_event(self, level: str, title: str, detail: str):
+        """Appends a timestamped operational alert/event to the controller ring buffer."""
+        with self._sim_lock:
+            self.events.append({
+                "timestamp": time.strftime("%H:%M:%S"),
+                "level": level,  # 'info' | 'warn' | 'alert' | 'success'
+                "title": title,
+                "detail": detail,
+            })
+            if len(self.events) > self.max_events:
+                self.events.pop(0)
+
+    def update_lp_policy(self, updates: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        with self._sim_lock:
+            cfg = self.optimizer.update_policy_config(updates)
+            self.flows = self.optimizer.flows
+            self.state_store.update(lp_policy=cfg)
+            if self.mode == "SDN_LP":
+                self._program_openflow_datapath(force_reinstall=False)
+            self.log_event("info", "LP Policy Updated", "Custom priority weights / SLA bounds applied and OpenFlow meters reprogrammed.")
+            self.recompute()
+            return cfg
+
+    def reset_lp_policy(self) -> Dict[str, Dict[str, Any]]:
+        with self._sim_lock:
+            cfg = self.optimizer.reset_policy_config()
+            self.flows = self.optimizer.flows
+            self.state_store.update(lp_policy={})
+            if self.mode == "SDN_LP":
+                self._program_openflow_datapath(force_reinstall=False)
+            self.log_event("info", "LP Policy Reset", "Restored default priority weights, SLA floors, and contention caps.")
+            self.recompute()
+            return cfg
 
     def set_mode(self, new_mode: str) -> str:
         with self._sim_lock:
@@ -109,6 +152,8 @@ class NetworkDataPlaneSimulator:
                 self.mode = new_mode
                 self.state_store.update(mode=new_mode)
                 self.dataplane.reset_buffer_for_mode(new_mode)
+                if mode_changed:
+                    self.log_event("info", "Forwarding Mode Switched", f"Active policy changed to {new_mode}.")
                 if mode_changed and new_mode == "SDN_LP":
                     self._program_openflow_datapath(force_reinstall=False)
                 self.recompute()
@@ -257,6 +302,20 @@ class NetworkDataPlaneSimulator:
 
             total_demand = sum(self.demands.values())
             is_congested = total_demand > self.link_capacity
+
+            # Detect congestion state transitions and newly discovered LAN/Hotspot devices
+            if is_congested and not self._last_congested_state:
+                self.log_event("warn", "Uplink Congestion Detected", f"Demand ({total_demand:.2f} Mbps) exceeded capacity ({self.link_capacity:.1f} Mbps).")
+            elif not is_congested and self._last_congested_state:
+                self.log_event("success", "Congestion Cleared", f"Demand ({total_demand:.2f} Mbps) returned within capacity ({self.link_capacity:.1f} Mbps).")
+            self._last_congested_state = is_congested
+
+            for dev in self.live_host.lan_devices:
+                dip = dev.get("ip")
+                if dip and dip not in self._known_device_ips:
+                    if self._known_device_ips:
+                        self.log_event("info", "Device Discovered", f"{dev.get('device_name', dip)} ({dip}) joined local network.")
+                    self._known_device_ips.add(dip)
 
             # Solve LP optimization for current demands
             lp_res = self.optimizer.solve(self.demands)

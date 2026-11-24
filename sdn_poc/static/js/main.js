@@ -827,6 +827,23 @@ function updateDashboard(data) {
 
     const hdrCap = document.getElementById("header-cap-badge");
     if (hdrCap) hdrCap.textContent = `Uplink Cap: ${cap.toFixed(1)} Mbps`;
+    const hdrOs = document.getElementById("header-os-badge");
+    if (hdrOs && data.live_host) {
+        const isAdmin = Boolean(data.live_host.is_admin);
+        const isHs = Boolean(data.live_host.hotspot_active);
+        if (isAdmin && isHs) {
+            hdrOs.textContent = "OS QoS: Admin + Hotspot Inline";
+            hdrOs.style.color = "#059669";
+        } else if (isAdmin) {
+            hdrOs.textContent = "OS QoS: Admin (LAN Monitor)";
+            hdrOs.style.color = "#0284c7";
+        } else {
+            hdrOs.textContent = "OS QoS: OFP Only (No Admin)";
+            hdrOs.style.color = "#d97706";
+        }
+    }
+    if (data.lp_policy) updateLpPolicyTable(data.lp_policy);
+    if (data.events) updateEventsTable(data.events);
     const allocTitle = document.getElementById("alloc-box-title");
     if (allocTitle) allocTitle.textContent = `Core Uplink Bandwidth Allocation (${cap.toFixed(1)} Mbps Egress Capacity):`;
 
@@ -1803,3 +1820,117 @@ async function runDeviceTransferTest(ip, flowId, deviceTitle) {
     }
 }
 window.runDeviceTransferTest = runDeviceTransferTest;
+
+let lpPolicyRendered = false;
+
+function updateLpPolicyTable(policyMap) {
+    const tbody = document.getElementById("lp-policy-table-body");
+    if (!tbody || !policyMap) return;
+    // Update slider pills & SLA labels live even while user isn't editing the table
+    for (const [fid, cfg] of Object.entries(policyMap)) {
+        const pill = document.getElementById(`pill-${fid}`);
+        if (pill) {
+            const prefix = pill.textContent.split("•")[0].trim();
+            pill.textContent = `${prefix} • W: ${Number(cfg.priority_weight).toFixed(1)}`;
+        }
+        const sla = document.getElementById(`sla-${fid}`);
+        if (sla) {
+            if (cfg.category === "casual") {
+                const capTxt = cfg.max_cap < 0 ? "Uncapped" : `Max ${cfg.max_cap}% Cap`;
+                sla.textContent = `SLA: ${capTxt} (${fid === "f_stream" ? "Meter #4" : "Meter #5"})`;
+            } else {
+                const qTxt = cfg.category === "admin" ? "Queue 2" : "Queue 1";
+                sla.textContent = `SLA: Min ${cfg.min_guarantee}% Floor (${qTxt})`;
+            }
+        }
+    }
+    // Don't overwrite inputs if user is currently focused inside the LP policy tab
+    if (lpPolicyRendered && tbody.contains(document.activeElement)) return;
+    tbody.innerHTML = "";
+    const order = ["f_lms", "f_video", "f_admin", "f_stream", "f_bulk"];
+    order.forEach(fid => {
+        const cfg = policyMap[fid];
+        if (!cfg) return;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+            <td><strong>${cfg.name}</strong> <span class="mono" style="color:#64748b;">(${fid})</span></td>
+            <td><span class="tag-cell">${cfg.category}</span></td>
+            <td><input type="number" step="0.1" min="0.1" max="10" id="lp-w-${fid}" value="${cfg.priority_weight}" class="select-input" style="width:90px;padding:4px 8px;"></td>
+            <td><input type="number" step="1" min="0" max="60" id="lp-min-${fid}" value="${cfg.min_guarantee}" class="select-input" style="width:90px;padding:4px 8px;"></td>
+            <td><input type="number" step="1" min="-1" max="100" id="lp-max-${fid}" value="${cfg.max_cap}" class="select-input" style="width:90px;padding:4px 8px;"></td>
+        `;
+        tbody.appendChild(tr);
+    });
+    lpPolicyRendered = true;
+}
+
+async function saveLpPolicy() {
+    const order = ["f_lms", "f_video", "f_admin", "f_stream", "f_bulk"];
+    const policy = {};
+    order.forEach(fid => {
+        const wEl = document.getElementById(`lp-w-${fid}`);
+        const minEl = document.getElementById(`lp-min-${fid}`);
+        const maxEl = document.getElementById(`lp-max-${fid}`);
+        if (wEl && minEl && maxEl) {
+            policy[fid] = {
+                priority_weight: parseFloat(wEl.value),
+                min_guarantee: parseFloat(minEl.value),
+                max_cap: parseFloat(maxEl.value),
+            };
+        }
+    });
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_lp_policy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ policy })
+        });
+        const data = await res.json();
+        lpPolicyRendered = false;
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error saving LP policy:", err);
+    }
+}
+window.saveLpPolicy = saveLpPolicy;
+
+async function resetLpPolicy() {
+    stateVersion++;
+    try {
+        const res = await fetch("/api/reset_lp_policy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+        });
+        const data = await res.json();
+        lpPolicyRendered = false;
+        applyStatusPayload(data);
+    } catch (err) {
+        console.error("Error resetting LP policy:", err);
+    }
+}
+window.resetLpPolicy = resetLpPolicy;
+
+function updateEventsTable(events) {
+    const countEl = document.getElementById("count-events");
+    if (countEl) countEl.textContent = String((events || []).length);
+    const tbody = document.getElementById("events-table-body");
+    if (!tbody) return;
+    if (!events || events.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">No events recorded yet.</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = "";
+    events.forEach(ev => {
+        const tr = document.createElement("tr");
+        const levelCls = ev.level === "alert" || ev.level === "warn" ? "degraded" : (ev.level === "success" ? "" : "neutral");
+        tr.innerHTML = `
+            <td class="mono">${ev.timestamp || ""}</td>
+            <td><span class="status-tag ${levelCls}">${(ev.level || "info").toUpperCase()}</span></td>
+            <td><strong>${ev.title || ""}</strong></td>
+            <td>${ev.detail || ""}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+}

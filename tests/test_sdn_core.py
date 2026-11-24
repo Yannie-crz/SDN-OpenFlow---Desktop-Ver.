@@ -171,6 +171,41 @@ class TestFlaskAPI(unittest.TestCase):
         csv_text = resp_csv.data.decode("utf-8")
         self.assertIn("table_id,priority,flow_id", csv_text)
 
+    def test_lp_policy_update_and_reset(self):
+        resp = self.client.post(
+            "/api/set_lp_policy",
+            data=json.dumps({"policy": {"f_lms": {"priority_weight": 7.5, "min_guarantee": 30.0}}}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["lp_policy"]["f_lms"]["priority_weight"], 7.5)
+        self.assertEqual(data["lp_policy"]["f_lms"]["min_guarantee"], 30.0)
+        self.assertTrue(len(data.get("events", [])) > 0)
+
+        resp_reset = self.client.post("/api/reset_lp_policy", data="{}", content_type="application/json")
+        self.assertEqual(resp_reset.status_code, 200)
+        reset_data = resp_reset.get_json()
+        self.assertEqual(reset_data["lp_policy"]["f_lms"]["priority_weight"], 5.0)
+
+    def test_optional_admin_pin_enforcement(self):
+        os.environ["SDN_ADMIN_PIN"] = "4242"
+        try:
+            unauth = self.client.post("/api/set_mode", data=json.dumps({"mode": "SDN_LP"}), content_type="application/json")
+            self.assertEqual(unauth.status_code, 401)
+
+            auth = self.client.post(
+                "/api/set_mode",
+                data=json.dumps({"mode": "SDN_LP"}),
+                content_type="application/json",
+                headers={"X-SDN-PIN": "4242"},
+            )
+            self.assertEqual(auth.status_code, 200)
+            self.assertTrue(auth.get_json()["pin_protected"])
+        finally:
+            os.environ.pop("SDN_ADMIN_PIN", None)
+
 
 if __name__ == "__main__":
     unittest.main()

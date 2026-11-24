@@ -125,6 +125,54 @@ class LinearProgrammingOptimizer:
     def set_link_capacity(self, capacity_mbps: float):
         self.link_capacity = max(1.0, float(capacity_mbps))
 
+    def get_policy_config(self) -> Dict[str, Dict[str, Any]]:
+        """Returns the current editable LP policy parameters (weights, SLA floors %, caps %) per flow."""
+        return {
+            f.flow_id: {
+                "flow_id": f.flow_id,
+                "name": f.name,
+                "category": f.category,
+                "priority_weight": f.priority_weight,
+                "min_guarantee": f.min_guarantee,
+                "max_cap": f.max_cap,
+            }
+            for f in self.flows
+        }
+
+    def update_policy_config(self, updates: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """Updates LP priority weights, SLA minimum guarantee %, and contention max cap %."""
+        if not isinstance(updates, dict):
+            return self.get_policy_config()
+        flow_by_id = {f.flow_id: f for f in self.flows}
+        for fid, cfg in updates.items():
+            if fid not in flow_by_id or not isinstance(cfg, dict):
+                continue
+            f = flow_by_id[fid]
+            if "priority_weight" in cfg and cfg["priority_weight"] is not None:
+                try:
+                    w = float(cfg["priority_weight"])
+                    f.priority_weight = round(max(0.1, min(10.0, w)), 2)
+                except (TypeError, ValueError):
+                    pass
+            if "min_guarantee" in cfg and cfg["min_guarantee"] is not None:
+                try:
+                    mg = float(cfg["min_guarantee"])
+                    f.min_guarantee = round(max(0.0, min(60.0, mg)), 1)
+                except (TypeError, ValueError):
+                    pass
+            if "max_cap" in cfg and cfg["max_cap"] is not None:
+                try:
+                    mc = float(cfg["max_cap"])
+                    f.max_cap = -1.0 if mc < 0 else round(max(1.0, min(100.0, mc)), 1)
+                except (TypeError, ValueError):
+                    pass
+        return self.get_policy_config()
+
+    def reset_policy_config(self) -> Dict[str, Dict[str, Any]]:
+        """Restores default LP priority weights, SLA floors, and contention caps."""
+        self.flows = get_default_campus_flows()
+        return self.get_policy_config()
+
     def solve(self, demands: Dict[str, float]) -> Dict[str, Any]:
         """
         Solves the Linear Programming problem given the current traffic demands in Mbps.

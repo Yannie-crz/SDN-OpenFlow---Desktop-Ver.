@@ -26,6 +26,7 @@ class ControllerStateStore:
             "link_capacity_mbps": 10.0,
             "custom_device_labels": {},
             "device_policies": {},
+            "lp_policy": {},
         }
 
     def _load(self) -> Dict[str, Any]:
@@ -48,6 +49,10 @@ class ControllerStateStore:
                     valid = {"f_lms", "f_video", "f_admin", "f_stream", "f_bulk", "BLOCK"}
                     base["device_policies"] = {
                         str(k): str(v) for k, v in data["device_policies"].items() if k and v in valid
+                    }
+                if isinstance(data.get("lp_policy"), dict):
+                    base["lp_policy"] = {
+                        str(k): v for k, v in data["lp_policy"].items() if isinstance(v, dict)
                     }
         except Exception:
             pass
@@ -73,6 +78,7 @@ class ControllerStateStore:
                 "link_capacity_mbps": self._state["link_capacity_mbps"],
                 "custom_device_labels": dict(self._state["custom_device_labels"]),
                 "device_policies": dict(self._state["device_policies"]),
+                "lp_policy": dict(self._state["lp_policy"]),
             }
 
     def update(self, **kwargs):

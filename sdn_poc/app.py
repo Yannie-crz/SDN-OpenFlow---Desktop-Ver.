@@ -31,6 +31,25 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 # Shared network simulator instance (default 10.0 Mbps bottleneck cap for live host Wi-Fi testing, adjustable in UI)
 simulator = NetworkDataPlaneSimulator(link_capacity_mbps=10.0)
 
+
+@app.before_request
+def check_optional_admin_pin():
+    """
+    If SDN_ADMIN_PIN is set in the environment, require header X-SDN-PIN (or JSON 'pin')
+    on mutating POST /api/* endpoints to protect shared Wi-Fi/Hotspot deployments.
+    """
+    required_pin = os.environ.get("SDN_ADMIN_PIN", "").strip()
+    if not required_pin:
+        return None
+    if request.method == "POST" and request.path.startswith("/api/"):
+        provided = (request.headers.get("X-SDN-PIN") or "").strip()
+        if not provided:
+            data = request.get_json(silent=True) or {}
+            provided = str(data.get("pin") or "").strip()
+        if provided != required_pin:
+            return jsonify({"success": False, "error": "Unauthorized: invalid or missing X-SDN-PIN."}), 401
+    return None
+
 @app.after_request
 def add_cache_headers(response):
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
@@ -77,7 +96,10 @@ def _build_full_status_payload(telemetry=None, extra=None):
             "traffic_source": simulator.traffic_source,
             "link_capacity_mbps": simulator.link_capacity,
             "demands": dict(simulator.demands),
-            "history": list(simulator.history)
+            "history": list(simulator.history),
+            "lp_policy": simulator.optimizer.get_policy_config(),
+            "events": list(reversed(simulator.events[-30:])),
+            "pin_protected": bool(os.environ.get("SDN_ADMIN_PIN", "").strip())
         }
         if extra:
             payload.update(extra)
@@ -310,6 +332,11 @@ def set_device_policy():
 
     simulator.live_host.set_device_qos_policy(ip, policy, alloc_mbps)
     simulator.state_store.update(device_policies=dict(simulator.live_host.device_policies))
+    simulator.log_event(
+        "alert" if policy == "BLOCK" else "info",
+        "Device Policy Updated",
+        f"{ip} assigned to {policy} ({'OFPP_DROP' if policy == 'BLOCK' else f'{alloc_mbps:.2f} Mbps'})."
+    )
     # Transmit a real binary OpenFlow 1.3 FlowMod PDU over 127.0.0.1:6653 for this device's IP
     flow_idx_map = {"f_lms": (550, 1, 1, 443), "f_video": (540, 2, 1, 3478), "f_admin": (350, 3, 2, 8443), "f_stream": (160, 4, 3, 443), "f_bulk": (150, 5, 3, 6881), "BLOCK": (600, 5, 3, 0)}
     prio, m_id, q_id, dport = flow_idx_map.get(policy, (160, 4, 3, 443))
@@ -350,6 +377,24 @@ def set_device_label():
                 last_oct = d["ip"].split(".")[-1]
                 d["device_name"] = f"{label} (.{last_oct})" if label else d["vendor"]
     simulator.last_host_telemetry = simulator.live_host.sample_host_telemetry(force=True)
+    telemetry = simulator.recompute()
+    return jsonify(_build_full_status_payload(telemetry))
+
+
+@app.route("/api/set_lp_policy", methods=["POST"])
+def set_lp_policy():
+    """Updates LP priority weights, SLA minimum guarantees (%), and contention caps (%)."""
+    data = request.get_json() or {}
+    updates = data.get("policy") if isinstance(data.get("policy"), dict) else data
+    simulator.update_lp_policy(updates)
+    telemetry = simulator.recompute()
+    return jsonify(_build_full_status_payload(telemetry))
+
+
+@app.route("/api/reset_lp_policy", methods=["POST"])
+def reset_lp_policy():
+    """Resets LP priority weights, SLA floors, and caps back to defaults."""
+    simulator.reset_lp_policy()
     telemetry = simulator.recompute()
     return jsonify(_build_full_status_payload(telemetry))
 
