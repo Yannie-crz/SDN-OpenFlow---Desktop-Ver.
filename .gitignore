@@ -15,6 +15,7 @@ env/
 !/run_poc_admin.bat
 !/README.md
 !/README_POC.md
+!/CHANGELOG.md
 !/requirements.txt
 !/.gitignore
 sdn_poc/controller_state.json
