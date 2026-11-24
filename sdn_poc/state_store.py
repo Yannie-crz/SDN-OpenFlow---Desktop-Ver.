@@ -26,6 +26,7 @@ class ControllerStateStore:
             "link_capacity_mbps": 10.0,
             "custom_device_labels": {},
             "device_policies": {},
+            "device_rate_caps": {},
             "lp_policy": {},
         }
 
@@ -50,6 +51,16 @@ class ControllerStateStore:
                     base["device_policies"] = {
                         str(k): str(v) for k, v in data["device_policies"].items() if k and v in valid
                     }
+                if isinstance(data.get("device_rate_caps"), dict):
+                    parsed_caps = {}
+                    for k, v in data["device_rate_caps"].items():
+                        try:
+                            fv = float(v)
+                            if k and fv > 0:
+                                parsed_caps[str(k)] = round(fv, 2)
+                        except (TypeError, ValueError):
+                            pass
+                    base["device_rate_caps"] = parsed_caps
                 if isinstance(data.get("lp_policy"), dict):
                     base["lp_policy"] = {
                         str(k): v for k, v in data["lp_policy"].items() if isinstance(v, dict)
@@ -78,6 +89,7 @@ class ControllerStateStore:
                 "link_capacity_mbps": self._state["link_capacity_mbps"],
                 "custom_device_labels": dict(self._state["custom_device_labels"]),
                 "device_policies": dict(self._state["device_policies"]),
+                "device_rate_caps": dict(self._state["device_rate_caps"]),
                 "lp_policy": dict(self._state["lp_policy"]),
             }
 

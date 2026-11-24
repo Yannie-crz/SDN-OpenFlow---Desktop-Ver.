@@ -244,6 +244,32 @@ class TestHotspotWinDivertShaper(unittest.TestCase):
         self.assertEqual(st["devices"]["192.168.137.11"]["rate_limit_mbps"], 0.0)
         self.assertEqual(st["devices"]["192.168.137.12"]["policy"], "BLOCK")
 
+    def test_custom_device_rate_cap_overrides_lp_and_api(self):
+        shaper = HotspotWinDivertShaper(auto_start=False)
+        shaper.set_device_custom_rate("192.168.137.77", 1.5)
+        # Re-syncing LP policies must keep the explicit custom cap intact
+        shaper.sync_policy_rates({"192.168.137.77": "f_lms"}, {"f_lms": 8.0})
+        self.assertEqual(shaper.get_status()["devices"]["192.168.137.77"]["rate_limit_mbps"], 1.5)
+        # Clearing with 0 restores auto/uncapped for f_lms
+        shaper.set_device_custom_rate("192.168.137.77", 0.0, fallback_policy="f_lms", fallback_rate_mbps=8.0)
+        self.assertEqual(shaper.get_status()["devices"]["192.168.137.77"]["rate_limit_mbps"], 0.0)
+
+        from sdn_poc import app as sdn_app
+        client = sdn_app.app.test_client()
+        r = client.post(
+            "/api/set_device_rate",
+            data=json.dumps({"ip": "192.168.137.77", "rate_mbps": 2.5}),
+            content_type="application/json",
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["device_rate"]["custom_rate_mbps"], 2.5)
+        # Clean up test IP from state
+        client.post(
+            "/api/set_device_rate",
+            data=json.dumps({"ip": "192.168.137.77", "rate_mbps": 0}),
+            content_type="application/json",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

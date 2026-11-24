@@ -136,6 +136,7 @@ class LiveHostNetworkEngine:
         self.custom_device_labels: Dict[str, str] = {}
         # Per-device SDN policy overrides: ip -> 'f_lms' | 'f_video' | 'f_admin' | 'f_stream' | 'f_bulk' | 'BLOCK'
         self.device_policies: Dict[str, str] = {}
+        self.device_rate_caps: Dict[str, float] = {}
         self.os_qos_enforcement_status: Dict[str, str] = {}
         self._applied_os_rule_ips: set = set()
         self.is_admin: bool = self._check_is_admin()
@@ -1468,6 +1469,18 @@ class LiveHostNetworkEngine:
                 combined_mbps = nic_flow_mbps + flood_flow_mbps + wlan_activity_mbps
                 self.live_flow_demands_mbps[fid] = round(max(0.4 * cap_scale, combined_mbps), 2)
 
+            wd_status = self.windivert_shaper.get_status()
+            wd_devs = wd_status.get("devices", {})
+            enriched_lan = []
+            for dev in self.lan_devices:
+                d_copy = dict(dev)
+                dip = d_copy.get("ip", "")
+                d_copy["custom_rate_mbps"] = self.device_rate_caps.get(dip, 0.0)
+                if dip in wd_devs:
+                    d_copy["live_mbps"] = wd_devs[dip].get("live_mbps", 0.0)
+                    d_copy["wd_packets_dropped"] = wd_devs[dip].get("packets_dropped", 0)
+                enriched_lan.append(d_copy)
+
             result_payload = {
                 "nic_name": self.active_nic_name,
                 "nic_ipv4": self.active_nic_ip,
@@ -1485,8 +1498,8 @@ class LiveHostNetworkEngine:
                 "active_connections_count": total_conns,
                 "category_connection_counts": dict(self.category_connection_counts),
                 "classified_connections": list(self.classified_connections),
-                "lan_devices": list(self.lan_devices),
-                "lan_devices_count": len(self.lan_devices),
+                "lan_devices": enriched_lan,
+                "lan_devices_count": len(enriched_lan),
                 "lan_scan_in_progress": self.lan_scan_in_progress,
                 "live_flow_demands_mbps": dict(self.live_flow_demands_mbps),
                 "flood_active": self.flood_active,
@@ -1495,7 +1508,7 @@ class LiveHostNetworkEngine:
                 "is_admin": self.is_admin,
                 "hotspot_active": self._detect_hotspot_nic() is not None,
                 "os_qos_enforcement_status": dict(self.os_qos_enforcement_status),
-                "windivert": self.windivert_shaper.get_status()
+                "windivert": wd_status
             }
             self._cached_telemetry = result_payload
             return dict(result_payload)
@@ -1546,6 +1559,26 @@ class LiveHostNetworkEngine:
             "qos_slice": qos_slice,
             "allocated_rate_mbps": allocated_rate_mbps
         }
+
+    def set_device_rate_cap(self, ip: str, rate_mbps: float, fallback_rate_mbps: float = 1.0) -> Dict[str, Any]:
+        """Sets an explicit per-device Mbps rate cap (`> 0`) or clears it (`<= 0`) back to auto/LP."""
+        val = round(float(rate_mbps), 2)
+        with self._lock:
+            if val > 0:
+                val = max(0.05, min(1000.0, val))
+                self.device_rate_caps[ip] = val
+            else:
+                val = 0.0
+                self.device_rate_caps.pop(ip, None)
+            pol = self.device_policies.get(ip, "f_lms")
+
+        self.windivert_shaper.set_device_custom_rate(
+            ip,
+            val,
+            fallback_policy=pol,
+            fallback_rate_mbps=fallback_rate_mbps,
+        )
+        return {"ip": ip, "custom_rate_mbps": val, "policy": pol}
 
     @staticmethod
     def _check_is_admin() -> bool:

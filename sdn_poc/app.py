@@ -360,6 +360,43 @@ def set_device_policy():
     return jsonify(_build_full_status_payload(telemetry))
 
 
+@app.route("/api/set_device_rate", methods=["POST"])
+def set_device_rate():
+    """
+    Sets an explicit custom Mbps rate limit on a connected Hotspot/Wi-Fi device IP
+    (or clears it back to Auto/LP when rate_mbps <= 0), persists it, and updates WinDivert.
+    """
+    data = request.get_json() or {}
+    raw_ip = (data.get("ip") or "").strip()
+    ip = simulator.live_host.validate_ipv4(raw_ip)
+    if not ip:
+        return jsonify({"success": False, "error": "Invalid IPv4 address."}), 400
+
+    try:
+        raw_rate = data.get("rate_mbps", 0)
+        rate_mbps = float(raw_rate) if raw_rate not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Invalid rate_mbps value."}), 400
+
+    lp_res = simulator.last_lp_result or simulator.optimizer.solve(simulator.demands)
+    alloc_map = {fl["flow_id"]: fl["allocated"] for fl in lp_res.get("flows", [])}
+    cur_pol = simulator.live_host.device_policies.get(ip, "f_stream")
+    fallback_rate = alloc_map.get(cur_pol, round(simulator.link_capacity * 0.2, 2))
+
+    res_info = simulator.live_host.set_device_rate_cap(ip, rate_mbps, fallback_rate_mbps=fallback_rate)
+    simulator.state_store.update(device_rate_caps=dict(simulator.live_host.device_rate_caps))
+    applied_rate = res_info["custom_rate_mbps"]
+    simulator.log_event(
+        "info",
+        "Device Rate Cap Updated",
+        f"{ip} custom cap set to {applied_rate:.2f} Mbps." if applied_rate > 0 else f"{ip} custom cap cleared (Auto/LP)."
+    )
+
+    simulator.last_host_telemetry = simulator.live_host.sample_host_telemetry(force=True)
+    telemetry = simulator.recompute()
+    return jsonify(_build_full_status_payload(telemetry, {"device_rate": res_info}))
+
+
 @app.route("/api/set_device_label", methods=["POST"])
 def set_device_label():
     """Allows tagging a connected Wi-Fi device (especially Randomized-MAC phones) with its specific brand/name."""

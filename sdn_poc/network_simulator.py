@@ -77,6 +77,10 @@ class NetworkDataPlaneSimulator:
             self.live_host.custom_device_labels.update(saved["custom_device_labels"])
         if saved.get("device_policies"):
             self.live_host.device_policies.update(saved["device_policies"])
+        if saved.get("device_rate_caps"):
+            self.live_host.device_rate_caps.update(saved["device_rate_caps"])
+            for cap_ip, cap_val in saved["device_rate_caps"].items():
+                self.live_host.windivert_shaper.set_device_custom_rate(cap_ip, cap_val)
         self._installed_meters = set()
         self._installed_flows = set()
 

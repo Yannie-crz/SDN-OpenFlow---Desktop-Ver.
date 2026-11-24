@@ -131,6 +131,7 @@ class HotspotWinDivertShaper:
         self._lock = threading.Lock()
         self.mode: str = "SDN_LP"
         self.buckets: Dict[str, DeviceTokenBucket] = {}
+        self.custom_rate_caps: Dict[str, float] = {}
 
         self.pydivert_installed: bool = PYDIVERT_AVAILABLE
         self.is_admin: bool = self._check_is_admin()
@@ -208,20 +209,56 @@ class HotspotWinDivertShaper:
         if not ip:
             return
         with self._lock:
-            # Priority classes (f_lms, f_video, f_admin) run uncapped unless explicitly throttled
-            effective_rate = 0.0 if policy in ("f_lms", "f_video", "f_admin") else max(0.1, float(rate_mbps))
+            # If the user set an explicit per-device custom Mbps cap, honor it (unless BLOCK)
             if policy == "BLOCK":
                 effective_rate = 0.0
+            elif ip in self.custom_rate_caps and self.custom_rate_caps[ip] > 0:
+                effective_rate = self.custom_rate_caps[ip]
+            else:
+                # Priority classes (f_lms, f_video, f_admin) run uncapped unless explicitly throttled
+                effective_rate = 0.0 if policy in ("f_lms", "f_video", "f_admin") else max(0.1, float(rate_mbps))
             if ip in self.buckets:
                 self.buckets[ip].update_policy(policy, effective_rate)
             else:
                 self.buckets[ip] = DeviceTokenBucket(ip, policy=policy, rate_mbps=effective_rate)
 
+    def set_device_custom_rate(self, ip: str, rate_mbps: float, fallback_policy: str = "f_stream", fallback_rate_mbps: float = 0.0):
+        """
+        Sets an explicit custom Mbps cap for a Hotspot device IP (`rate_mbps > 0`),
+        or clears it (`rate_mbps <= 0`) back to automatic LP/queue behavior.
+        """
+        if not ip:
+            return
+        with self._lock:
+            val = round(float(rate_mbps), 2)
+            if val > 0:
+                val = max(0.05, min(1000.0, val))
+                self.custom_rate_caps[ip] = val
+                cur_pol = self.buckets[ip].policy if ip in self.buckets else fallback_policy
+                eff = 0.0 if cur_pol == "BLOCK" else val
+                if ip in self.buckets:
+                    self.buckets[ip].update_policy(cur_pol, eff)
+                else:
+                    self.buckets[ip] = DeviceTokenBucket(ip, policy=cur_pol, rate_mbps=eff)
+            else:
+                self.custom_rate_caps.pop(ip, None)
+                cur_pol = self.buckets[ip].policy if ip in self.buckets else fallback_policy
+                eff = 0.0 if cur_pol in ("BLOCK", "f_lms", "f_video", "f_admin") else max(0.1, float(fallback_rate_mbps))
+                if ip in self.buckets:
+                    self.buckets[ip].update_policy(cur_pol, eff)
+
     def sync_policy_rates(self, device_policies: Dict[str, str], alloc_by_flow: Dict[str, float]):
         """Re-syncs all per-device WinDivert token buckets whenever LP allocations change."""
         with self._lock:
-            for ip, pol in device_policies.items():
-                rate = 0.0 if pol in ("BLOCK", "f_lms", "f_video", "f_admin") else max(0.1, float(alloc_by_flow.get(pol, 1.0)))
+            all_ips = set(device_policies.keys()) | set(self.custom_rate_caps.keys())
+            for ip in all_ips:
+                pol = device_policies.get(ip, self.buckets[ip].policy if ip in self.buckets else "f_lms")
+                if pol == "BLOCK":
+                    rate = 0.0
+                elif ip in self.custom_rate_caps and self.custom_rate_caps[ip] > 0:
+                    rate = self.custom_rate_caps[ip]
+                else:
+                    rate = 0.0 if pol in ("f_lms", "f_video", "f_admin") else max(0.1, float(alloc_by_flow.get(pol, 1.0)))
                 if ip in self.buckets:
                     self.buckets[ip].update_policy(pol, rate)
                 else:

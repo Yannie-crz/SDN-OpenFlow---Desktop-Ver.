@@ -1345,7 +1345,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
 
     // 1. Update Connected Wi-Fi / LAN Devices Table
     const devTbody = document.getElementById("live-devices-body");
-    if (devTbody) {
+    if (devTbody && !(devTbody.contains(document.activeElement) && document.activeElement.tagName === "INPUT")) {
         devTbody.innerHTML = "";
         if (lanDevices.length === 0) {
             devTbody.innerHTML = `<tr><td colspan="4" class="mono" style="text-align:center;color:#64748b;">Scanning Wi-Fi subnet for devices... Click "Scan Wi-Fi" to probe.</td></tr>`;
@@ -1354,7 +1354,8 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 const tr = document.createElement("tr");
                 const isBlocked = d.status === "BLOCKED" || d.flow_id === "BLOCK";
                 const tagColor = isBlocked ? "degraded" : (d.is_gateway ? "neutral" : "");
-                const statusText = isBlocked ? "BLOCKED" : `ONLINE • ${d.rtt_ms}ms`;
+                const liveRateBadge = (typeof d.live_mbps === "number" && d.live_mbps > 0) ? ` • ${d.live_mbps.toFixed(1)}M` : "";
+                const statusText = isBlocked ? "BLOCKED" : `ONLINE • ${d.rtt_ms}ms${liveRateBadge}`;
                 const devTitle = d.device_name || d.vendor;
                 const safeTitle = devTitle.replace(/'/g, "");
                 const editBtnHtml = (!d.is_gateway && !d.is_self)
@@ -1377,6 +1378,14 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                     const optsHtml = policyOpts.map(o =>
                         `<option value="${o.val}" ${o.val === curFlow ? "selected" : ""}>${o.label}</option>`
                     ).join("");
+                    const capVal = (d.custom_rate_mbps && d.custom_rate_mbps > 0) ? d.custom_rate_mbps : "";
+                    const ipId = d.ip.replace(/\./g, "_");
+                    const customRateHtml = !d.is_self ? `
+                        <div style="display:flex;align-items:center;gap:3px;margin-top:4px;">
+                            <input type="number" step="0.5" min="0" max="500" id="dev-rate-${ipId}" value="${capVal}" placeholder="Auto Mbps" class="device-qos-select mono" style="width:74px;padding:2px 4px;font-size:10.5px;" title="Custom WinDivert rate cap in Mbps for ${d.ip} (leave blank or 0 for Auto/LP)" onkeydown="if(event.key==='Enter')applyDeviceRateCap('${d.ip}')">
+                            <button onclick="applyDeviceRateCap('${d.ip}')" class="device-qos-test-btn" style="padding:2px 6px;font-size:10px;" title="Apply custom Mbps cap to ${d.ip}">Set</button>
+                        </div>
+                    ` : "";
                     qosCellHtml = `
                         <div class="device-qos-controls">
                             <select onchange="onDevicePolicyChange('${d.ip}', this.value)" class="device-qos-select mono ${isBlocked ? 'blocked' : ''}" title="Assign OpenFlow QoS Queue, Meter Cap, or Drop Rule to ${d.ip}">
@@ -1384,6 +1393,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                             </select>
                             <button onclick="runDeviceTransferTest('${d.ip}', '${curFlow}', '${safeTitle}')" class="device-qos-test-btn" title="Transmit a real 512 KB TCP payload shaped by ${d.ip}'s active OpenFlow policy">Test</button>
                         </div>
+                        ${customRateHtml}
                     `;
                 }
 
@@ -1772,6 +1782,38 @@ async function onDevicePolicyChange(ip, policy) {
     }
 }
 window.onDevicePolicyChange = onDevicePolicyChange;
+
+async function applyDeviceRateCap(ip) {
+    const ipId = ip.replace(/\./g, "_");
+    const inp = document.getElementById(`dev-rate-${ipId}`);
+    if (!inp) return;
+    const val = inp.value.trim() === "" ? 0 : parseFloat(inp.value);
+    if (isNaN(val) || val < 0) return;
+    inp.blur();
+    stateVersion++;
+    try {
+        const res = await fetch("/api/set_device_rate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ip: ip, rate_mbps: val })
+        });
+        const data = await res.json();
+        applyStatusPayload(data);
+        const box = document.getElementById("live-transfer-result-box");
+        if (box) {
+            box.innerHTML = `
+                <div class="transfer-placeholder" style="color:#059669;font-weight:600;">
+                    ${val > 0
+                        ? `Custom WinDivert rate cap of <strong>${val.toFixed(2)} Mbps</strong> applied live to <strong>${ip}</strong>.`
+                        : `Custom rate cap cleared for <strong>${ip}</strong> (returned to Auto / LP QoS policy).`}
+                </div>
+            `;
+        }
+    } catch (err) {
+        console.error("Error setting device custom rate cap:", err);
+    }
+}
+window.applyDeviceRateCap = applyDeviceRateCap;
 
 async function runDeviceTransferTest(ip, flowId, deviceTitle) {
     const box = document.getElementById("live-transfer-result-box");
