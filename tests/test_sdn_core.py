@@ -17,6 +17,7 @@ from sdn_poc.openflow_protocol import (
 )
 from sdn_poc.state_store import ControllerStateStore
 from sdn_poc.live_network_engine import LiveHostNetworkEngine
+from sdn_poc.hotspot_shaper import DeviceTokenBucket, HotspotWinDivertShaper
 
 
 class TestLinearProgrammingOptimizer(unittest.TestCase):
@@ -205,6 +206,43 @@ class TestFlaskAPI(unittest.TestCase):
             self.assertTrue(auth.get_json()["pin_protected"])
         finally:
             os.environ.pop("SDN_ADMIN_PIN", None)
+
+
+class TestHotspotWinDivertShaper(unittest.TestCase):
+    def test_block_policy_drops_all_packets(self):
+        b = DeviceTokenBucket("192.168.137.42", policy="BLOCK", rate_mbps=0.0)
+        for _ in range(10):
+            self.assertFalse(b.evaluate_packet(1500, "SDN_LP", now=100.0))
+            self.assertFalse(b.evaluate_packet(1500, "TRADITIONAL_FIFO", now=100.0))
+        self.assertEqual(b.packets_passed, 0)
+        self.assertEqual(b.packets_dropped, 20)
+
+    def test_sdn_token_bucket_polices_excess_while_fifo_passes(self):
+        b = DeviceTokenBucket("192.168.137.55", policy="f_bulk", rate_mbps=1.0)
+        # Drain initial burst (16384 bytes -> 10 packets of 1500B pass, 11th drops at same timestamp)
+        passed = 0
+        dropped = 0
+        for _ in range(25):
+            if b.evaluate_packet(1500, "SDN_LP", now=b.last_refill_ts):
+                passed += 1
+            else:
+                dropped += 1
+        self.assertGreater(passed, 0)
+        self.assertGreater(dropped, 0)
+
+        # In TRADITIONAL_FIFO mode, no meter cap is applied
+        self.assertTrue(b.evaluate_packet(1500, "TRADITIONAL_FIFO", now=b.last_refill_ts))
+
+    def test_shaper_sync_policy_rates(self):
+        shaper = HotspotWinDivertShaper(auto_start=False)
+        shaper.sync_policy_rates(
+            {"192.168.137.10": "f_bulk", "192.168.137.11": "f_lms", "192.168.137.12": "BLOCK"},
+            {"f_bulk": 1.0, "f_lms": 5.0},
+        )
+        st = shaper.get_status()
+        self.assertEqual(st["devices"]["192.168.137.10"]["rate_limit_mbps"], 1.0)
+        self.assertEqual(st["devices"]["192.168.137.11"]["rate_limit_mbps"], 0.0)
+        self.assertEqual(st["devices"]["192.168.137.12"]["policy"], "BLOCK")
 
 
 if __name__ == "__main__":

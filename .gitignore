@@ -12,6 +12,7 @@ env/
 !/tests/
 !/run_poc.py
 !/run_poc.bat
+!/run_poc_admin.bat
 !/README.md
 !/README_POC.md
 !/requirements.txt

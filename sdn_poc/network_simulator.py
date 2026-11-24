@@ -151,6 +151,7 @@ class NetworkDataPlaneSimulator:
                 mode_changed = (self.mode != new_mode)
                 self.mode = new_mode
                 self.state_store.update(mode=new_mode)
+                self.live_host.windivert_shaper.set_mode(new_mode)
                 self.dataplane.reset_buffer_for_mode(new_mode)
                 if mode_changed:
                     self.log_event("info", "Forwarding Mode Switched", f"Active policy changed to {new_mode}.")
@@ -245,6 +246,9 @@ class NetworkDataPlaneSimulator:
         lp_res = self.optimizer.solve(self.demands)
         self.last_lp_result = lp_res
         self.dataplane.configure_meters_from_lp(lp_res)
+        alloc_by_fid = {fl["flow_id"]: fl["allocated"] for fl in lp_res.get("flows", [])}
+        self.live_host.windivert_shaper.set_mode(self.mode)
+        self.live_host.windivert_shaper.sync_policy_rates(dict(self.live_host.device_policies), alloc_by_fid)
 
         for idx, fl in enumerate(lp_res["flows"]):
             fid = fl["flow_id"]

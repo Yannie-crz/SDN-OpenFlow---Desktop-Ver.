@@ -831,15 +831,23 @@ function updateDashboard(data) {
     if (hdrOs && data.live_host) {
         const isAdmin = Boolean(data.live_host.is_admin);
         const isHs = Boolean(data.live_host.hotspot_active);
-        if (isAdmin && isHs) {
+        const wd = data.live_host.windivert || {};
+        if (wd.active) {
+            const pkts = (wd.total_packets_passed || 0) + (wd.total_packets_dropped || 0);
+            const dropped = wd.total_packets_dropped || 0;
+            hdrOs.textContent = `WinDivert Inline Active (${pkts.toLocaleString()} pkts | ${dropped.toLocaleString()} drop)`;
+            hdrOs.style.color = "#059669";
+            hdrOs.title = wd.status_message || "WinDivert kernel packet shaper active on Mobile Hotspot";
+        } else if (isAdmin && isHs) {
             hdrOs.textContent = "OS QoS: Admin + Hotspot Inline";
             hdrOs.style.color = "#059669";
         } else if (isAdmin) {
             hdrOs.textContent = "OS QoS: Admin (LAN Monitor)";
             hdrOs.style.color = "#0284c7";
         } else {
-            hdrOs.textContent = "OS QoS: OFP Only (No Admin)";
+            hdrOs.textContent = "Run as Admin for Hotspot Shaping";
             hdrOs.style.color = "#d97706";
+            hdrOs.title = wd.status_message || "Use run_poc_admin.bat to enable WinDivert inline Hotspot packet shaping";
         }
     }
     if (data.lp_policy) updateLpPolicyTable(data.lp_policy);

@@ -29,6 +29,11 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
 import psutil
 
+try:
+    from sdn_poc.hotspot_shaper import HotspotWinDivertShaper
+except ImportError:
+    from hotspot_shaper import HotspotWinDivertShaper
+
 
 VIDEO_CONF_PROCESSES = {"zoom.exe", "teams.exe", "ms-teams.exe", "webexmta.exe", "discord.exe", "skype.exe", "obs64.exe"}
 VIDEO_CONF_PORTS = {3478, 3479, 3480, 5004, 8801, 8802, 8803, 19302, 19305}
@@ -135,6 +140,7 @@ class LiveHostNetworkEngine:
         self._applied_os_rule_ips: set = set()
         self.is_admin: bool = self._check_is_admin()
         self.hotspot_active: bool = self._detect_hotspot_nic() is not None
+        self.windivert_shaper = HotspotWinDivertShaper(auto_start=True)
         atexit.register(self.cleanup_os_qos_rules)
         # Live detected applications & services per device IP: ip -> List[str] (e.g. ['YouTube', 'Discord', 'Brave Browser'])
         self.device_active_apps: Dict[str, List[str]] = {}
@@ -1488,7 +1494,8 @@ class LiveHostNetworkEngine:
                 "flood_total_mbps": round(sum(self.flood_measured_mbps.values()), 2),
                 "is_admin": self.is_admin,
                 "hotspot_active": self._detect_hotspot_nic() is not None,
-                "os_qos_enforcement_status": dict(self.os_qos_enforcement_status)
+                "os_qos_enforcement_status": dict(self.os_qos_enforcement_status),
+                "windivert": self.windivert_shaper.get_status()
             }
             self._cached_telemetry = result_payload
             return dict(result_payload)
@@ -1521,6 +1528,9 @@ class LiveHostNetworkEngine:
                     d["switch_port"] = sw_port
                     d["qos_slice"] = qos_slice
                     d["status"] = "BLOCKED" if policy == "BLOCK" else "ONLINE"
+
+        # Program real inline WinDivert token-bucket / OFPP_DROP rule for Hotspot clients
+        self.windivert_shaper.set_device_rule(ip, policy, allocated_rate_mbps)
 
         # Apply Windows OS Kernel NetQosPolicy / Firewall rule asynchronously
         threading.Thread(
