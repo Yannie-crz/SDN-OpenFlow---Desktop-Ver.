@@ -1154,11 +1154,6 @@ async function onScenarioSelectChange(scenarioName) {
 }
 window.onScenarioSelectChange = onScenarioSelectChange;
 
-async function resetDemands() {
-    await syncFromHostTraffic();
-}
-window.resetDemands = resetDemands;
-
 async function onCapacitySelectChange(capVal) {
     stateVersion++;
     try {
@@ -1275,11 +1270,6 @@ document.addEventListener("DOMContentLoaded", () => {
             });
         }
     }, { passive: true });
-
-    const resetBtn = document.getElementById("btn-reset-demands");
-    if (resetBtn) {
-        resetBtn.addEventListener("click", syncFromHostTraffic);
-    }
 });
 
 
@@ -1384,9 +1374,9 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                     const capVal = (d.custom_rate_mbps && d.custom_rate_mbps > 0) ? d.custom_rate_mbps : "";
                     const ipId = d.ip.replace(/\./g, "_");
                     const customRateHtml = !d.is_self ? `
-                        <div style="display:flex;align-items:center;gap:3px;margin-top:4px;">
-                            <input type="number" step="0.5" min="0" max="500" id="dev-rate-${ipId}" value="${capVal}" placeholder="Auto Mbps" class="device-qos-select mono" style="width:74px;padding:2px 4px;font-size:10.5px;" title="Custom WinDivert rate cap in Mbps for ${d.ip} (leave blank or 0 for Auto/LP)" onkeydown="if(event.key==='Enter')applyDeviceRateCap('${d.ip}')">
-                            <button onclick="applyDeviceRateCap('${d.ip}')" class="device-qos-test-btn" style="padding:2px 6px;font-size:10px;" title="Apply custom Mbps cap to ${d.ip}">Set</button>
+                        <div class="device-rate-controls">
+                            <input type="number" step="0.5" min="0" max="500" id="dev-rate-${ipId}" value="${capVal}" placeholder="Auto Mbps" class="device-qos-select device-rate-input mono" title="Custom WinDivert rate cap in Mbps for ${d.ip} (leave blank or 0 for Auto/LP)" onkeydown="if(event.key==='Enter')applyDeviceRateCap('${d.ip}')">
+                            <button onclick="applyDeviceRateCap('${d.ip}')" class="device-qos-test-btn device-rate-set-btn" title="Apply custom Mbps cap to ${d.ip}">Set</button>
                         </div>
                     ` : "";
                     qosCellHtml = `
@@ -1908,9 +1898,9 @@ function updateLpPolicyTable(policyMap) {
         tr.innerHTML = `
             <td><strong>${cfg.name}</strong> <span class="mono" style="color:#64748b;">(${fid})</span></td>
             <td><span class="tag-cell">${cfg.category}</span></td>
-            <td><input type="number" step="0.1" min="0.1" max="10" id="lp-w-${fid}" value="${cfg.priority_weight}" class="select-input" style="width:90px;padding:4px 8px;"></td>
-            <td><input type="number" step="1" min="0" max="60" id="lp-min-${fid}" value="${cfg.min_guarantee}" class="select-input" style="width:90px;padding:4px 8px;"></td>
-            <td><input type="number" step="1" min="-1" max="100" id="lp-max-${fid}" value="${cfg.max_cap}" class="select-input" style="width:90px;padding:4px 8px;"></td>
+            <td><input type="number" step="0.1" min="0.1" max="10" id="lp-w-${fid}" value="${cfg.priority_weight}" class="select-input policy-num-input"></td>
+            <td><input type="number" step="1" min="0" max="60" id="lp-min-${fid}" value="${cfg.min_guarantee}" class="select-input policy-num-input"></td>
+            <td><input type="number" step="1" min="-1" max="100" id="lp-max-${fid}" value="${cfg.max_cap}" class="select-input policy-num-input"></td>
         `;
         tbody.appendChild(tr);
     });

@@ -14,7 +14,6 @@ env/
 !/run_poc.bat
 !/run_poc_admin.bat
 !/README.md
-!/README_POC.md
 !/CHANGELOG.md
 !/requirements.txt
 !/.gitignore

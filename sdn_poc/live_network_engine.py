@@ -1114,12 +1114,11 @@ class LiveHostNetworkEngine:
         ]
         for host, port, label in targets:
             try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.8)
-                t0 = time.perf_counter()
-                s.connect((host, port))
-                rtt = (time.perf_counter() - t0) * 1000.0
-                s.close()
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.8)
+                    t0 = time.perf_counter()
+                    s.connect((host, port))
+                    rtt = (time.perf_counter() - t0) * 1000.0
                 with self._lock:
                     self.internet_rtt_ms = round(rtt, 1)
                     self.internet_target = label

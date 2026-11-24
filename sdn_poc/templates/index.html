@@ -29,7 +29,7 @@
             </div>
         </div>
 
-        <div class="header-right" style="display:flex;gap:8px;align-items:center;">
+        <div class="header-right">
             <a href="/api/export_telemetry?format=json" class="btn btn-secondary" download title="Download JSON snapshot of telemetry, flow table, meters, and devices">
                 Export Snapshot
             </a>
@@ -437,16 +437,16 @@
             <div class="tab-header-row">
                 <div class="tab-list">
                     <button class="tab-item active" onclick="openTab('tab-flows')">
-                        OpenFlow 1.3 Flow Entries &amp; Meter Bands
+                        OpenFlow 1.3 Flows
                     </button>
                     <button class="tab-item" onclick="openTab('tab-math')">
-                        Linear Programming Formulation &amp; Decision Vector
+                        LP Formulation &amp; Log
                     </button>
                     <button class="tab-item" onclick="openTab('tab-evaluation')">
-                        Empirical Evaluation Results
+                        Empirical Evaluation
                     </button>
                     <button class="tab-item" onclick="openTab('tab-system')">
-                        OpenFlow 1.3 Meter Table &amp; Switch Buffers
+                        Meters &amp; Buffers
                     </button>
                     <button class="tab-item" onclick="openTab('tab-policy')">
                         LP Policy Tuning
@@ -543,11 +543,11 @@
 
                 <!-- TAB 5: LP POLICY TUNING -->
                 <div id="tab-policy" class="tab-pane">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
-                        <span style="font-size:12.5px;color:#475569;">
+                    <div class="policy-toolbar">
+                        <span class="policy-toolbar-note">
                             Tune HiGHS LP objective weights, minimum SLA floor (% of uplink), and congestion cap (% of uplink, -1 = uncapped). Changes persist across restarts.
                         </span>
-                        <div style="display:flex;gap:8px;">
+                        <div class="policy-toolbar-actions">
                             <button class="btn btn-secondary btn-sm" onclick="resetLpPolicy()">Reset Defaults</button>
                             <button class="btn btn-primary btn-sm" onclick="saveLpPolicy()">Apply LP Policy</button>
                         </div>

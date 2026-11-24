@@ -13,7 +13,6 @@ Mathematical Formulation:
         5. b_i >= 0        for all i               (Non-negativity constraint)
 """
 
-import numpy as np
 from scipy.optimize import linprog
 from typing import Dict, List, Any
 

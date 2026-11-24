@@ -19,10 +19,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 try:
     from sdn_poc.network_simulator import NetworkDataPlaneSimulator
-    from sdn_poc.lp_optimizer import LinearProgrammingOptimizer, get_default_campus_flows
 except ImportError:
     from network_simulator import NetworkDataPlaneSimulator
-    from lp_optimizer import LinearProgrammingOptimizer, get_default_campus_flows
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 app.config["TEMPLATES_AUTO_RELOAD"] = True

@@ -30,7 +30,7 @@ try:
     from ryu.controller import ofp_event
     from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
     from ryu.ofproto import ofproto_v1_3
-    from ryu.lib.packet import packet, ethernet, ipv4, tcp, udp, ether_types
+    from ryu.lib.packet import packet, ethernet, ether_types
     from ryu.lib import hub
     RYU_INSTALLED = True
     BaseRyuApp = app_manager.RyuApp
