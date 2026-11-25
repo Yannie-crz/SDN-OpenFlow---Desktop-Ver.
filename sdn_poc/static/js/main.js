@@ -670,21 +670,24 @@ function renderTopology() {
             ctx.fillText(`${currentLinkCapacity.toFixed(0)} Mbps`, n.x, n.y + 11, gwW - 10);
         } else {
             // Host endpoint
+            ctx.save();
             ctx.arc(n.x, n.y, 8, 0, Math.PI * 2);
-            ctx.fillStyle = "#ffffff";
-            ctx.strokeStyle = n.color;
-            ctx.lineWidth = 2;
+            ctx.fillStyle = n.isIdle ? "#f8fafc" : "#ffffff";
+            ctx.strokeStyle = n.isIdle ? "#cbd5e1" : n.color;
+            ctx.lineWidth = n.isIdle ? 1.5 : 2;
+            if (n.isIdle) ctx.setLineDash([3, 2]);
             ctx.fill();
             ctx.stroke();
+            ctx.restore();
 
             // Host text (bounded within canvas width so it never clips)
             const maxLabelW = canvas.width - (n.x + 18);
-            ctx.fillStyle = "#0f172a";
-            ctx.font = "600 10.5px 'Inter', sans-serif";
+            ctx.fillStyle = n.isIdle ? "#94a3b8" : "#0f172a";
+            ctx.font = n.isIdle ? "500 10px 'Inter', sans-serif" : "600 10.5px 'Inter', sans-serif";
             ctx.textAlign = "left";
             ctx.fillText(n.name, n.x + 14, n.y - 2, maxLabelW);
 
-            ctx.fillStyle = "#64748b";
+            ctx.fillStyle = n.isIdle ? "#cbd5e1" : "#64748b";
             ctx.font = "9.5px 'JetBrains Mono', monospace";
             ctx.fillText(n.sub, n.x + 14, n.y + 11, maxLabelW);
         }
@@ -1463,8 +1466,17 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 nodes[hKey].name = label;
                 nodes[hKey].sub = dev.ip;
                 nodes[hKey].liveDevice = dev;
+                nodes[hKey].isIdle = false;
                 if (pillEl) {
                     pillEl.textContent = `${label} • W: ${weights[fid]}`;
+                }
+            } else {
+                nodes[hKey].name = "No Device";
+                nodes[hKey].sub = "Idle Slot";
+                nodes[hKey].liveDevice = null;
+                nodes[hKey].isIdle = true;
+                if (pillEl && presetLabels[hKey]) {
+                    pillEl.textContent = presetLabels[hKey].pill;
                 }
             }
         });
@@ -1474,6 +1486,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
             nodes[hKey].name = defInfo.name;
             nodes[hKey].sub = defInfo.sub;
             nodes[hKey].liveDevice = null;
+            nodes[hKey].isIdle = false;
             const fid = hKey.replace("h_", "f_");
             const pillEl = document.getElementById(`pill-${fid}`);
             if (pillEl) pillEl.textContent = defInfo.pill;
