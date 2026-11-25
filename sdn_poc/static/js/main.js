@@ -26,16 +26,16 @@ const ctx = canvas.getContext("2d");
 
 // Precise layout coordinates (760 x 380 canvas)
 const nodes = {
-    gw: { id: "gw", name: "Gateway", sub: "192.168.254.254", type: "gateway", x: 75, y: 190, color: "#64748b" },
+    gw: { id: "gw", name: "Gateway", sub: "10.0.0.1", type: "gateway", x: 75, y: 190, color: "#64748b" },
     s1_core: { id: "s1_core", name: "Switch s1", sub: "Core DPID 1", type: "switch", x: 235, y: 190, color: "#2563eb" },
     s2_acad: { id: "s2_acad", name: "Switch s2", sub: "Priority", type: "switch", x: 430, y: 95, color: "#059669" },
     s3_admn: { id: "s3_admn", name: "Switch s3", sub: "Services", type: "switch", x: 430, y: 190, color: "#2563eb" },
     s4_dorm: { id: "s4_dorm", name: "Switch s4", sub: "Clients", type: "switch", x: 430, y: 285, color: "#d97706" },
-    h_lms: { id: "h_lms", name: "Web & Cloud", sub: "192.168.254.108", type: "host", x: 650, y: 70, color: "#059669", fid: "f_lms" },
-    h_video: { id: "h_video", name: "Video/VoIP", sub: "192.168.254.100", type: "host", x: 650, y: 130, color: "#0284c7", fid: "f_video" },
-    h_admin: { id: "h_admin", name: "Workstation", sub: "192.168.254.102", type: "host", x: 650, y: 190, color: "#2563eb", fid: "f_admin" },
-    h_stream: { id: "h_stream", name: "HD Stream", sub: "192.168.254.103", type: "host", x: 650, y: 250, color: "#d97706", fid: "f_stream" },
-    h_bulk: { id: "h_bulk", name: "Bulk Sync", sub: "192.168.254.104", type: "host", x: 650, y: 310, color: "#dc2626", fid: "f_bulk" }
+    h_lms: { id: "h_lms", name: "Web & Cloud", sub: "10.0.1.15", type: "host", x: 650, y: 70, color: "#059669", fid: "f_lms" },
+    h_video: { id: "h_video", name: "Video/VoIP", sub: "10.0.1.25", type: "host", x: 650, y: 130, color: "#0284c7", fid: "f_video" },
+    h_admin: { id: "h_admin", name: "Workstation", sub: "10.0.2.10", type: "host", x: 650, y: 190, color: "#2563eb", fid: "f_admin" },
+    h_stream: { id: "h_stream", name: "HD Stream", sub: "10.0.3.50", type: "host", x: 650, y: 250, color: "#d97706", fid: "f_stream" },
+    h_bulk: { id: "h_bulk", name: "Bulk Sync", sub: "10.0.3.80", type: "host", x: 650, y: 310, color: "#dc2626", fid: "f_bulk" }
 };
 
 const links = [
@@ -58,7 +58,7 @@ const nodeMeta = {
         badgeClass: "badge-blue",
         role: "Default gateway router connecting the local Wi-Fi / LAN network to the upstream ISP.",
         specs: [
-            { label: "IP Address", val: "192.168.254.254" },
+            { label: "IP Address", val: "Auto-Detected" },
             { label: "Interface", val: "eth0 (Core Uplink)" },
             { label: "Bandwidth Cap", val: "Dynamic Egress Trunk" }
         ],
@@ -383,7 +383,7 @@ function generateTooltipHtml(hit) {
             const wlan = latestLiveHost.wlan_info || {};
             ttTitle = `WAN Gateway (${wlan.ssid || 'Router'})`;
             ttBadge = `${currentLinkCapacity.toFixed(1)} Mbps Cap`;
-            rowsHtml += `<div class="tt-row"><span>Gateway IP:</span><strong>${latestLiveHost.gateway_ip || '192.168.254.254'}</strong></div>`;
+            rowsHtml += `<div class="tt-row"><span>Gateway IP:</span><strong>${latestLiveHost.gateway_ip || 'Auto-Detected'}</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>Wi-Fi SSID:</span><strong>${wlan.ssid || 'Local Wi-Fi'} (${wlan.radio_type || '802.11ax'})</strong></div>`;
             rowsHtml += `<div class="tt-row"><span>Bandwidth Cap:</span><strong>${currentLinkCapacity.toFixed(1)} Mbps Full Duplex</strong></div>`;
         } else {
@@ -1321,7 +1321,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
     if (subEl) {
         const desc = wlan.description || liveHost.nic_name;
         const ch = wlan.channel ? ` • Ch ${wlan.channel}` : "";
-        subEl.textContent = `SSID: ${ssid}${radioStr}${ch} • ${desc} • ${lanDevices.length} Connected Devices on ${liveHost.gateway_ip || '192.168.254.254'}`;
+        subEl.textContent = `SSID: ${ssid}${radioStr}${ch} • ${desc} • ${lanDevices.length} Connected Devices on ${liveHost.gateway_ip || 'Local Gateway'}`;
     }
     if (floodBtn) {
         if (liveHost.flood_active) {
@@ -1392,7 +1392,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
 
                 const appsList = Array.isArray(d.active_apps) && d.active_apps.length > 0
                     ? d.active_apps
-                    : (d.is_gateway ? ["WAN Fiber"] : (d.is_self ? ["Brave Browser", "SDN Controller"] : ["HTTPS / QUIC"]));
+                    : (d.is_gateway ? ["WAN Fiber"] : (d.is_self ? ["SDN Controller"] : ["HTTPS / QUIC"]));
                 const appsPillsHtml = appsList.slice(0, 2).map(appName => {
                     const isIsolated = appName === "HTTPS / QUIC";
                     const pillCls = isIsolated ? "app-service-pill muted" : (d.is_self ? "app-service-pill active-app" : "app-service-pill");
@@ -1447,7 +1447,7 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
                 const dev = nonGwDevices[idx];
                 const lastOctet = dev.ip.split(".").pop();
                 let shortBrand = (dev.device_name || dev.vendor || `Device`).replace(/\s*\(\.\d+\)$/, "");
-                if (shortBrand.includes("ASUS / Intel PC")) shortBrand = "This PC";
+                if (shortBrand.includes("(Host PC)")) shortBrand = "This PC";
                 else if (shortBrand.includes("Android / iOS")) shortBrand = "Phone";
                 else if (shortBrand.length > 14) shortBrand = shortBrand.slice(0, 14);
                 const label = `${shortBrand} (.${lastOctet})`;

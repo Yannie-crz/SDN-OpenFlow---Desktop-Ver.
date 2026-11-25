@@ -57,7 +57,7 @@ def get_default_campus_flows() -> List[CampusFlowClass]:
             max_cap=-1,          # Uncapped
             port=443,
             protocol="TCP",
-            src_ip="192.168.254.108",
+            src_ip="10.0.1.15",
             dst_ip="10.0.0.10",
             color="#10B981"      # Emerald Green
         ),
@@ -70,7 +70,7 @@ def get_default_campus_flows() -> List[CampusFlowClass]:
             max_cap=-1,          # Uncapped
             port=3478,
             protocol="UDP",
-            src_ip="192.168.254.100",
+            src_ip="10.0.1.25",
             dst_ip="198.51.100.22",
             color="#06B6D4"      # Cyan
         ),
@@ -83,7 +83,7 @@ def get_default_campus_flows() -> List[CampusFlowClass]:
             max_cap=-1,
             port=8443,
             protocol="TCP",
-            src_ip="192.168.254.102",
+            src_ip="10.0.2.10",
             dst_ip="10.0.0.20",
             color="#3B82F6"      # Royal Blue
         ),
@@ -96,7 +96,7 @@ def get_default_campus_flows() -> List[CampusFlowClass]:
             max_cap=20.0,        # Max cap 20% under contention
             port=443,
             protocol="TCP",
-            src_ip="192.168.254.103",
+            src_ip="10.0.3.50",
             dst_ip="172.217.16.206",
             color="#F59E0B"      # Amber
         ),
@@ -109,7 +109,7 @@ def get_default_campus_flows() -> List[CampusFlowClass]:
             max_cap=10.0,        # Max cap 10% under contention
             port=6881,
             protocol="TCP/UDP",
-            src_ip="192.168.254.104",
+            src_ip="10.0.3.80",
             dst_ip="192.0.2.77",
             color="#EF4444"      # Red
         ),

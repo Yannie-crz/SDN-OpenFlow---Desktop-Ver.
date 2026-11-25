@@ -376,8 +376,8 @@ class LiveHostNetworkEngine:
             pass
         if local_ip and "." in local_ip and not local_ip.startswith("127."):
             parts = local_ip.split(".")
-            return f"{parts[0]}.{parts[1]}.{parts[2]}.254"
-        return "192.168.254.254"
+            return f"{parts[0]}.{parts[1]}.{parts[2]}.1"
+        return "0.0.0.0"
 
     def _query_wlan_interface_info(self) -> Dict[str, Any]:
         """Queries Windows `netsh wlan show interfaces` for real SSID, signal, band, channel, and PHY rate."""
@@ -428,12 +428,11 @@ class LiveHostNetworkEngine:
         return info
 
     def _lookup_mac_vendor(self, mac: str, is_gateway: bool = False, is_self: bool = False, ttl: Optional[int] = None) -> str:
-        if is_gateway:
-            return "Huawei / Globe Router"
         if is_self:
-            return "ASUS / Intel Wi-Fi 6E PC"
+            host = socket.gethostname() or "Host PC"
+            return f"{host} (Host PC)"
         if not mac or mac == "00:00:00:00:00:00":
-            return "Wi-Fi Device"
+            return "Gateway Router" if is_gateway else "Wi-Fi Device"
 
         prefix = mac.upper().replace("-", ":")[:8]
         oui_map = {
@@ -712,7 +711,7 @@ class LiveHostNetworkEngine:
                     rtt_map[gw_ip] = arp_gw[1]
                     ttl_map[gw_ip] = 64
                 else:
-                    discovered_macs[gw_ip] = self.wlan_info.get("bssid") or "6C:D7:19:5E:8E:60"
+                    discovered_macs[gw_ip] = self.wlan_info.get("bssid") or "00:00:00:00:00:00"
 
             devices: List[Dict[str, Any]] = []
             flow_assignment_cycle = [
@@ -744,11 +743,13 @@ class LiveHostNetworkEngine:
                 last_oct = ip_addr.split(".")[-1]
 
                 if is_gw:
-                    device_label = "Huawei / Globe Router"
+                    gw_vendor = self._lookup_mac_vendor(mac_addr, is_gateway=True, is_self=False, ttl=ttl_map.get(ip_addr))
+                    device_label = gw_vendor if "Router" in gw_vendor or "Gateway" in gw_vendor else f"{gw_vendor} Gateway"
                     sub_label = hostname if hostname != ip_addr else f"{ssid_name}-Gateway.lan"
                 elif is_self:
-                    device_label = "ASUS / Intel Wi-Fi 6E PC"
-                    sub_label = self.wlan_info.get("description") or "Wi-Fi Adapter"
+                    host_name = socket.gethostname() or "Host PC"
+                    device_label = f"{host_name} (Host PC)"
+                    sub_label = self.wlan_info.get("description") or self.active_nic_name or "Network Adapter"
                 else:
                     is_hs_client = bool(hs_prefix and ip_addr.startswith(hs_prefix))
                     dev_ttl = ttl_map.get(ip_addr)
@@ -1395,7 +1396,7 @@ class LiveHostNetworkEngine:
                 if d.get("is_gateway"):
                     d["active_apps"] = ["WAN Fiber", "DNS / NAT"]
                 elif d.get("is_self"):
-                    d["active_apps"] = self.device_active_apps.get(dip, pc_apps[:3] or ["Brave Browser", "SDN Controller"])
+                    d["active_apps"] = self.device_active_apps.get(dip, pc_apps[:3] or ["SDN Controller"])
                 else:
                     is_hs = dip.startswith("192.168.137.")
                     fallback = ["Hotspot NAT"] if is_hs else ["HTTPS / QUIC"]
