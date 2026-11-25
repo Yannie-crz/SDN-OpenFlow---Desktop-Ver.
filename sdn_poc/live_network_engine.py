@@ -671,7 +671,7 @@ class LiveHostNetworkEngine:
             if local_ip and "." in local_ip and not local_ip.startswith("127."):
                 p = local_ip.split(".")
                 subnet_prefix = f"{p[0]}.{p[1]}.{p[2]}."
-            hs_prefix = "192.168.137."
+            hs_prefix = ""
             if hotspot_ip and "." in hotspot_ip:
                 hp = hotspot_ip.split(".")
                 hs_prefix = f"{hp[0]}.{hp[1]}.{hp[2]}."
@@ -687,22 +687,34 @@ class LiveHostNetworkEngine:
                     first_octet = int(ip_str.split(".")[0])
                     if first_octet >= 224 or ip_str.endswith(".255") or ip_str.endswith(".0"):
                         continue
-                    if subnet_prefix and not ip_str.startswith(subnet_prefix) and not ip_str.startswith(hs_prefix):
+                    is_hs_ip = bool(hs_prefix and ip_str.startswith(hs_prefix))
+                    if subnet_prefix and not ip_str.startswith(subnet_prefix) and not is_hs_ip:
                         continue
-                    if ip_str == hotspot_ip or ip_str == f"{hs_prefix}1":
+                    if is_hs_ip and (ip_str == hotspot_ip or ip_str == f"{hs_prefix}1"):
                         continue
+                    # On active sweeps, only accept Hotspot ARP entries if confirmed live by WinRT or SendARP
+                    # (Windows ICS keeps disconnected phones as stale 'static' ARP entries)
+                    if is_hs_ip and active_sweep and ip_str not in discovered_macs:
+                        if hotspot_mac_names and mac_clean not in hotspot_mac_names:
+                            continue
                     discovered_macs.setdefault(ip_str, mac_clean)
             except Exception:
                 pass
 
-            # Also include any active Hotspot client IPs observed directly by WinDivert
-            try:
-                wd_devs = self.windivert_shaper.get_status().get("devices", {})
-                for wd_ip in wd_devs:
-                    if wd_ip.startswith(hs_prefix) and wd_ip != f"{hs_prefix}1" and wd_ip not in discovered_macs:
-                        discovered_macs[wd_ip] = "02:00:00:00:00:00"
-            except Exception:
-                pass
+            # Also include Hotspot client IPs currently passing live traffic through WinDivert
+            if hs_prefix:
+                try:
+                    wd_devs = self.windivert_shaper.get_status().get("devices", {})
+                    for wd_ip, wd_info in wd_devs.items():
+                        if (
+                            wd_ip.startswith(hs_prefix)
+                            and wd_ip != f"{hs_prefix}1"
+                            and wd_info.get("live_mbps", 0.0) > 0.0
+                            and wd_ip not in discovered_macs
+                        ):
+                            discovered_macs[wd_ip] = "02:00:00:00:00:00"
+                except Exception:
+                    pass
 
             if gw_ip and not gw_ip.startswith("127.") and gw_ip not in discovered_macs:
                 arp_gw = self._send_arp_only(gw_ip)
@@ -726,7 +738,7 @@ class LiveHostNetworkEngine:
             sorted_ips = sorted(
                 discovered_macs.keys(),
                 key=lambda x: (
-                    not x.startswith(hs_prefix),
+                    not (bool(hs_prefix) and x.startswith(hs_prefix)),
                     x != local_ip,
                     x != gw_ip,
                     [int(p) for p in x.split(".")]
@@ -816,7 +828,7 @@ class LiveHostNetworkEngine:
                     "ssid": ssid_name,
                     "is_gateway": is_gw,
                     "is_self": is_self,
-                    "is_hotspot_client": bool(not is_gw and not is_self and ip_addr.startswith(hs_prefix)),
+                    "is_hotspot_client": bool(hs_prefix and not is_gw and not is_self and ip_addr.startswith(hs_prefix)),
                     "rtt_ms": rtt_val,
                     "ttl": ttl_map.get(ip_addr),
                     "status": "BLOCKED" if fid == "BLOCK" else "ONLINE",
@@ -1451,20 +1463,23 @@ class LiveHostNetworkEngine:
                         f_k = conn_item.get("flow_id", "f_lms")
                         conn_item["process"] = f"python.exe [TCP Flood: {self.flood_measured_mbps.get(f_k, 0.0):.2f}M]"
 
-            # Compute live per-flow demand (Mbps) combining:
+            # Compute 100% real live per-flow demand (Mbps) combining:
             # 1. Real measured host NIC throughput partitioned by per-process I/O deltas
-            # 2. Active socket connection activity and connected Wi-Fi client device load on the subnet
-            # 3. Any active TCP flood stream throughput
+            # 2. Real forwarded WinDivert Mbps per connected Mobile Hotspot client
+            # 3. Any active local TCP flood stream throughput (when user clicks Start TCP Flood)
+            wd_status = self.windivert_shaper.get_status()
+            wd_devs = wd_status.get("devices", {})
+
             total_io_delta = sum(self.category_io_weights.values())
             total_conns = sum(self.category_connection_counts.values())
-            cap_scale = max(0.05, self.link_capacity_mbps / 100.0)
 
-            # Count active discovered Wi-Fi client devices assigned to each flow class
-            lan_flow_counts = {"f_lms": 0, "f_video": 0, "f_admin": 0, "f_stream": 0, "f_bulk": 0}
-            for dev in self.lan_devices:
-                dfid = dev.get("flow_id")
-                if dfid in lan_flow_counts:
-                    lan_flow_counts[dfid] += 1
+            hotspot_flow_mbps = {"f_lms": 0.0, "f_video": 0.0, "f_admin": 0.0, "f_stream": 0.0, "f_bulk": 0.0}
+            for dev_ip, wd_info in wd_devs.items():
+                live_m = float(wd_info.get("live_mbps", 0.0) or 0.0)
+                if live_m > 0.0:
+                    dfid = self.device_policies.get(dev_ip, "f_lms")
+                    if dfid in hotspot_flow_mbps:
+                        hotspot_flow_mbps[dfid] += live_m
 
             for fid in ("f_lms", "f_video", "f_admin", "f_stream", "f_bulk"):
                 if total_io_delta > 0:
@@ -1472,22 +1487,15 @@ class LiveHostNetworkEngine:
                 elif total_conns > 0:
                     share = self.category_connection_counts.get(fid, 0) / float(total_conns)
                 else:
-                    share = 0.20
+                    share = 0.0
 
                 nic_flow_mbps = self.live_total_mbps * share
                 flood_flow_mbps = self.flood_measured_mbps.get(fid, 0.0)
+                hs_mbps = hotspot_flow_mbps.get(fid, 0.0)
 
-                # Active baseline traffic from open host sockets + connected Wi-Fi devices on the WLAN channel
-                # Capped so idle keep-alive sockets don't artificially saturate the link and starve casual flows
-                conn_cnt = min(self.category_connection_counts.get(fid, 0), 8)
-                dev_cnt = min(lan_flow_counts.get(fid, 0), 3)
-                wlan_activity_mbps = ((conn_cnt * 1.6) + (dev_cnt * 4.5)) * cap_scale
+                combined_mbps = nic_flow_mbps + flood_flow_mbps + hs_mbps
+                self.live_flow_demands_mbps[fid] = round(max(0.0, combined_mbps), 2)
 
-                combined_mbps = nic_flow_mbps + flood_flow_mbps + wlan_activity_mbps
-                self.live_flow_demands_mbps[fid] = round(max(0.4 * cap_scale, combined_mbps), 2)
-
-            wd_status = self.windivert_shaper.get_status()
-            wd_devs = wd_status.get("devices", {})
             enriched_lan = []
             for dev in self.lan_devices:
                 d_copy = dict(dev)

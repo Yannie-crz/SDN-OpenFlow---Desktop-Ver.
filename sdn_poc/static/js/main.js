@@ -570,8 +570,17 @@ function renderTopology() {
         }
     });
 
-    // 2. Animate and Draw Flow Packets
+    // 2. Animate and Draw Flow Packets (only on active links with real traffic)
     particles.forEach(p => {
+        const originHost = nodes[p.path[0]];
+        const flowDem = (currentDemands && currentDemands[p.flowId]) ? currentDemands[p.flowId] : 0;
+        const hostLiveMbps = (originHost && originHost.liveDevice && typeof originHost.liveDevice.live_mbps === "number")
+            ? originHost.liveDevice.live_mbps
+            : 0;
+        if ((originHost && originHost.isIdle) || (flowDem < 0.05 && hostLiveMbps < 0.05)) {
+            return;
+        }
+
         const fromNode = nodes[p.path[p.pathIndex]];
         const toNode = nodes[p.path[p.pathIndex + 1]];
 
