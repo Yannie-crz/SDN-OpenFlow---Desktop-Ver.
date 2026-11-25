@@ -26,16 +26,16 @@ const ctx = canvas.getContext("2d");
 
 // Precise layout coordinates (760 x 380 canvas)
 const nodes = {
-    gw: { id: "gw", name: "Gateway", sub: "10.0.0.1", type: "gateway", x: 75, y: 190, color: "#64748b" },
-    s1_core: { id: "s1_core", name: "Switch s1", sub: "Core DPID 1", type: "switch", x: 235, y: 190, color: "#2563eb" },
-    s2_acad: { id: "s2_acad", name: "Switch s2", sub: "Priority", type: "switch", x: 430, y: 95, color: "#059669" },
-    s3_admn: { id: "s3_admn", name: "Switch s3", sub: "Services", type: "switch", x: 430, y: 190, color: "#2563eb" },
-    s4_dorm: { id: "s4_dorm", name: "Switch s4", sub: "Clients", type: "switch", x: 430, y: 285, color: "#d97706" },
-    h_lms: { id: "h_lms", name: "Web & Cloud", sub: "10.0.1.15", type: "host", x: 650, y: 70, color: "#059669", fid: "f_lms" },
-    h_video: { id: "h_video", name: "Video/VoIP", sub: "10.0.1.25", type: "host", x: 650, y: 130, color: "#0284c7", fid: "f_video" },
-    h_admin: { id: "h_admin", name: "Workstation", sub: "10.0.2.10", type: "host", x: 650, y: 190, color: "#2563eb", fid: "f_admin" },
-    h_stream: { id: "h_stream", name: "HD Stream", sub: "10.0.3.50", type: "host", x: 650, y: 250, color: "#d97706", fid: "f_stream" },
-    h_bulk: { id: "h_bulk", name: "Bulk Sync", sub: "10.0.3.80", type: "host", x: 650, y: 310, color: "#dc2626", fid: "f_bulk" }
+    gw: { id: "gw", name: "Gateway", sub: "10.0.0.1", type: "gateway", x: 60, y: 190, color: "#64748b" },
+    s1_core: { id: "s1_core", name: "Switch s1", sub: "DPID 0x01", type: "switch", x: 205, y: 190, color: "#2563eb" },
+    s2_acad: { id: "s2_acad", name: "Switch s2", sub: "Priority", type: "switch", x: 380, y: 95, color: "#059669" },
+    s3_admn: { id: "s3_admn", name: "Switch s3", sub: "Services", type: "switch", x: 380, y: 190, color: "#2563eb" },
+    s4_dorm: { id: "s4_dorm", name: "Switch s4", sub: "Clients", type: "switch", x: 380, y: 285, color: "#d97706" },
+    h_lms: { id: "h_lms", name: "Web & Cloud", sub: "10.0.1.15", type: "host", x: 565, y: 70, color: "#059669", fid: "f_lms" },
+    h_video: { id: "h_video", name: "Video/VoIP", sub: "10.0.1.25", type: "host", x: 565, y: 130, color: "#0284c7", fid: "f_video" },
+    h_admin: { id: "h_admin", name: "Workstation", sub: "10.0.2.10", type: "host", x: 565, y: 190, color: "#2563eb", fid: "f_admin" },
+    h_stream: { id: "h_stream", name: "HD Stream", sub: "10.0.3.50", type: "host", x: 565, y: 250, color: "#d97706", fid: "f_stream" },
+    h_bulk: { id: "h_bulk", name: "Bulk Sync", sub: "10.0.3.80", type: "host", x: 565, y: 310, color: "#dc2626", fid: "f_bulk" }
 };
 
 const links = [
@@ -287,14 +287,14 @@ function getCanvasCoords(e) {
 function findHitNode(cx, cy) {
     for (const [id, n] of Object.entries(nodes)) {
         if (n.type === "switch" || n.type === "gateway") {
-            const w = n.type === "gateway" ? 56 : 52;
-            const h = 40;
+            const w = 78;
+            const h = 42;
             if (Math.abs(cx - n.x) <= w / 2 + 3 && Math.abs(cy - n.y) <= h / 2 + 3) {
                 return { type: "node", id: id, node: n };
             }
         } else {
-            // Host: circle (r=8) + text label extending to x+120
-            if (cx >= n.x - 14 && cx <= n.x + 120 && Math.abs(cy - n.y) <= 16) {
+            // Host: circle (r=8) + text label extending to x+180
+            if (cx >= n.x - 14 && cx <= n.x + 185 && Math.abs(cy - n.y) <= 16) {
                 return { type: "node", id: id, node: n };
             }
         }
@@ -635,35 +635,39 @@ function renderTopology() {
     Object.values(nodes).forEach(n => {
         ctx.beginPath();
         if (n.type === "switch") {
-            // Enterprise switch symbol (clean light box with subtle border)
+            // Enterprise switch symbol (clean light box with generous padding)
+            const swW = 76;
+            const swH = 40;
             ctx.fillStyle = "#ffffff";
             ctx.strokeStyle = "#94a3b8";
             ctx.lineWidth = 1.5;
-            drawRoundRect(ctx, n.x - 24, n.y - 18, 48, 36, 4, true, true);
+            drawRoundRect(ctx, n.x - swW / 2, n.y - swH / 2, swW, swH, 5, true, true);
 
             ctx.fillStyle = "#0f172a";
-            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.font = "600 10.5px 'Inter', sans-serif";
             ctx.textAlign = "center";
-            ctx.fillText(n.name, n.x, n.y - 1);
+            ctx.fillText(n.name, n.x, n.y - 2, swW - 10);
 
             ctx.fillStyle = "#64748b";
             ctx.font = "9px 'JetBrains Mono', monospace";
-            ctx.fillText(n.sub, n.x, n.y + 11);
+            ctx.fillText(n.sub, n.x, n.y + 11, swW - 10);
         } else if (n.type === "gateway") {
             // Gateway node
+            const gwW = 74;
+            const gwH = 40;
             ctx.fillStyle = "#ffffff";
             ctx.strokeStyle = "#0284c7";
             ctx.lineWidth = 1.5;
-            drawRoundRect(ctx, n.x - 26, n.y - 18, 52, 36, 4, true, true);
+            drawRoundRect(ctx, n.x - gwW / 2, n.y - gwH / 2, gwW, gwH, 5, true, true);
 
             ctx.fillStyle = "#0f172a";
-            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.font = "600 10.5px 'Inter', sans-serif";
             ctx.textAlign = "center";
-            ctx.fillText(n.name, n.x, n.y - 1);
+            ctx.fillText(n.name, n.x, n.y - 2, gwW - 10);
 
             ctx.fillStyle = "#0284c7";
             ctx.font = "9px 'JetBrains Mono', monospace";
-            ctx.fillText(`${currentLinkCapacity.toFixed(0)} Mbps`, n.x, n.y + 11);
+            ctx.fillText(`${currentLinkCapacity.toFixed(0)} Mbps`, n.x, n.y + 11, gwW - 10);
         } else {
             // Host endpoint
             ctx.arc(n.x, n.y, 8, 0, Math.PI * 2);
@@ -673,15 +677,16 @@ function renderTopology() {
             ctx.fill();
             ctx.stroke();
 
-            // Host text
+            // Host text (bounded within canvas width so it never clips)
+            const maxLabelW = canvas.width - (n.x + 18);
             ctx.fillStyle = "#0f172a";
-            ctx.font = "600 10px 'Inter', sans-serif";
+            ctx.font = "600 10.5px 'Inter', sans-serif";
             ctx.textAlign = "left";
-            ctx.fillText(n.name, n.x + 14, n.y - 1);
+            ctx.fillText(n.name, n.x + 14, n.y - 2, maxLabelW);
 
             ctx.fillStyle = "#64748b";
-            ctx.font = "9px 'JetBrains Mono', monospace";
-            ctx.fillText(n.sub, n.x + 14, n.y + 10);
+            ctx.font = "9.5px 'JetBrains Mono', monospace";
+            ctx.fillText(n.sub, n.x + 14, n.y + 11, maxLabelW);
         }
 
         // Highlight ring on hovered node
@@ -690,9 +695,9 @@ function renderTopology() {
             ctx.strokeStyle = "#0284c7";
             ctx.lineWidth = 2.5;
             if (n.type === "switch") {
-                drawRoundRect(ctx, n.x - 27, n.y - 21, 54, 42, 6, false, true);
+                drawRoundRect(ctx, n.x - 41, n.y - 23, 82, 46, 7, false, true);
             } else if (n.type === "gateway") {
-                drawRoundRect(ctx, n.x - 29, n.y - 21, 58, 42, 6, false, true);
+                drawRoundRect(ctx, n.x - 40, n.y - 23, 80, 46, 7, false, true);
             } else {
                 ctx.beginPath();
                 ctx.arc(n.x, n.y, 12, 0, Math.PI * 2);
@@ -1446,11 +1451,15 @@ function updateLiveHostPanel(liveHost, ofpChannel, isFifo) {
             if (idx < nonGwDevices.length) {
                 const dev = nonGwDevices[idx];
                 const lastOctet = dev.ip.split(".").pop();
-                let shortBrand = (dev.device_name || dev.vendor || `Device`).replace(/\s*\(\.\d+\)$/, "");
-                if (shortBrand.includes("(Host PC)")) shortBrand = "This PC";
+                const isHs = Boolean(dev.is_hotspot_client);
+                let shortBrand = (dev.device_name || dev.vendor || "Device")
+                    .replace(/\s*\[Hotspot\]/gi, "")
+                    .replace(/\s*\(\.\d+\)$/, "")
+                    .trim();
+                if (dev.is_self || shortBrand.includes("(Host PC)")) shortBrand = "This PC";
                 else if (shortBrand.includes("Android / iOS")) shortBrand = "Phone";
-                else if (shortBrand.length > 14) shortBrand = shortBrand.slice(0, 14);
-                const label = `${shortBrand} (.${lastOctet})`;
+                else if (shortBrand.length > 16) shortBrand = shortBrand.slice(0, 15).trim() + "…";
+                const label = isHs ? `${shortBrand} [HS]` : `${shortBrand} (.${lastOctet})`;
                 nodes[hKey].name = label;
                 nodes[hKey].sub = dev.ip;
                 nodes[hKey].liveDevice = dev;
