@@ -3,10 +3,8 @@
 OpenFlow 1.3 SDN Controller and Linear Programming QoS Traffic Manager for Windows desktop, Wi-Fi LAN, and Mobile Hotspot testing.
 
 ## Project Identification
-- **Proponent:** Edrei Josh Cruz
 - **Course & Section:** BSIS IV-A
 - **Subject:** MANACQ 413
-- **Instructor:** Jose Leo G. Redoblo
 - **Repository:** `https://github.com/Yannie-crz/SDN-OpenFlow---Desktop-Ver.`
 
 ---
