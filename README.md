@@ -2,13 +2,6 @@
 
 OpenFlow 1.3 SDN Controller and Linear Programming QoS Traffic Manager for Windows desktop, Wi-Fi LAN, and Mobile Hotspot testing.
 
-## Project Identification
-- **Course & Section:** BSIS IV-A
-- **Subject:** MANACQ 413
-- **Repository:** `https://github.com/Yannie-crz/SDN-OpenFlow---Desktop-Ver.`
-
----
-
 ## Project Overview
 
 This project implements a desktop Proof-of-Concept (PoC) Software-Defined Networking (SDN) controller that combines OpenFlow 1.3 flow/meter control with a Linear Programming (SciPy HiGHS) bandwidth allocator. It lets you compare unmanaged Drop-Tail FIFO queuing against prioritized OpenFlow QoS scheduling using both simulated contention scenarios and live traffic from the host PC and devices connected to the laptop's Windows Mobile Hotspot.
