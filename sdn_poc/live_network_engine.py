@@ -141,6 +141,8 @@ class LiveHostNetworkEngine:
         self._applied_os_rule_ips: set = set()
         self.is_admin: bool = self._check_is_admin()
         self.hotspot_active: bool = self._detect_hotspot_nic() is not None
+        self.hotspot_dns_ok: Optional[bool] = None
+        self._last_hs_dns_probe_ts: float = 0.0
         self.windivert_shaper = HotspotWinDivertShaper(auto_start=True)
         atexit.register(self.cleanup_os_qos_rules)
         # Live detected applications & services per device IP: ip -> List[str] (e.g. ['YouTube', 'Discord', 'Brave Browser'])
@@ -1532,11 +1534,40 @@ class LiveHostNetworkEngine:
                 "flood_total_mbps": round(sum(self.flood_measured_mbps.values()), 2),
                 "is_admin": self.is_admin,
                 "hotspot_active": self._detect_hotspot_nic() is not None,
+                "hotspot_dns_ok": self._get_hotspot_dns_health(),
                 "os_qos_enforcement_status": dict(self.os_qos_enforcement_status),
                 "windivert": wd_status
             }
             self._cached_telemetry = result_payload
             return dict(result_payload)
+
+    def _get_hotspot_dns_health(self) -> Optional[bool]:
+        """Non-blocking cached check (every 15s) verifying Windows Hotspot DNS proxy (192.168.137.1:53)."""
+        hs_active = self._detect_hotspot_nic() is not None
+        if not hs_active:
+            self.hotspot_dns_ok = None
+            return None
+        now = time.time()
+        if now - self._last_hs_dns_probe_ts >= 15.0:
+            self._last_hs_dns_probe_ts = now
+            threading.Thread(target=self._probe_hotspot_dns_worker, daemon=True).start()
+        return self.hotspot_dns_ok
+
+    def _probe_hotspot_dns_worker(self):
+        """Sends a minimal 28-byte UDP DNS query (google.com A) to 192.168.137.1:53."""
+        # Standard DNS query header + QNAME google.com + QTYPE A + QCLASS IN
+        dns_query = (
+            b"\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+            b"\x06google\x03com\x00\x00\x01\x00\x01"
+        )
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(0.6)
+                s.sendto(dns_query, ("192.168.137.1", 53))
+                resp, _ = s.recvfrom(512)
+                self.hotspot_dns_ok = bool(resp and len(resp) >= 12)
+        except Exception:
+            self.hotspot_dns_ok = False
 
     def set_device_qos_policy(self, ip: str, policy: str, allocated_rate_mbps: float) -> Dict[str, Any]:
         """

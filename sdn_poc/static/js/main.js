@@ -538,6 +538,18 @@ function renderTopology() {
     const totalDem = Object.values(currentDemands).reduce((a, b) => a + b, 0);
     const isCongested = totalDem > currentLinkCapacity;
 
+    // Compute live allocated Mbps per trunk tier (p1=Priority, p2=Services, p3=Clients, Uplink=Total)
+    const fm = (telemetryData && telemetryData.flow_metrics) ? telemetryData.flow_metrics : {};
+    const flowMbps = (fid) => {
+        if (fm[fid] && typeof fm[fid].allocated_mbps === "number") return fm[fid].allocated_mbps;
+        return (currentDemands && typeof currentDemands[fid] === "number") ? currentDemands[fid] : 0;
+    };
+    const p1Mbps = flowMbps("f_lms") + flowMbps("f_video");
+    const p2Mbps = flowMbps("f_admin");
+    const p3Mbps = flowMbps("f_stream") + flowMbps("f_bulk");
+    const uplinkMbps = p1Mbps + p2Mbps + p3Mbps;
+    const linkMbpsMap = { p1: p1Mbps, p2: p2Mbps, p3: p3Mbps };
+
     // 1. Draw Links
     links.forEach(l => {
         const n1 = nodes[l.from];
@@ -560,10 +572,31 @@ function renderTopology() {
         }
         ctx.stroke();
 
-        // Small port label
-        if (l.label && !l.isUplink) {
-            const midX = (n1.x + n2.x) / 2;
-            const midY = (n1.y + n2.y) / 2;
+        // Live throughput label on Uplink and trunk ports (p1, p2, p3)
+        const midX = (n1.x + n2.x) / 2;
+        const midY = (n1.y + n2.y) / 2;
+        if (l.isUplink) {
+            const upTxt = `${uplinkMbps.toFixed(1)} Mbps`;
+            ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+            const tw = ctx.measureText(upTxt).width;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+            ctx.fillRect(midX - tw / 2 - 4, midY - 19, tw + 8, 13);
+            ctx.fillStyle = (isFifo && isCongested) ? "#dc2626" : "#1d4ed8";
+            ctx.textAlign = "center";
+            ctx.fillText(upTxt, midX, midY - 9);
+            ctx.textAlign = "left";
+        } else if (l.label && Object.prototype.hasOwnProperty.call(linkMbpsMap, l.label)) {
+            const rate = linkMbpsMap[l.label];
+            const txt = `${l.label} · ${rate.toFixed(1)}M`;
+            ctx.font = rate > 0.05 ? "600 9px 'JetBrains Mono', monospace" : "9px 'JetBrains Mono', monospace";
+            const tw = ctx.measureText(txt).width;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+            ctx.fillRect(midX - tw / 2 - 3, midY - 13, tw + 6, 12);
+            ctx.fillStyle = isHoveredLink ? "#0284c7" : (rate > 0.05 ? "#0f172a" : "#64748b");
+            ctx.textAlign = "center";
+            ctx.fillText(txt, midX, midY - 4);
+            ctx.textAlign = "left";
+        } else if (l.label) {
             ctx.font = "9px 'JetBrains Mono', monospace";
             ctx.fillStyle = isHoveredLink ? "#0284c7" : "#64748b";
             ctx.fillText(l.label, midX + 3, midY - 3);
@@ -865,6 +898,27 @@ function updateDashboard(data) {
             hdrOs.textContent = "Run as Admin for Hotspot Shaping";
             hdrOs.style.color = "#d97706";
             hdrOs.title = wd.status_message || "Use run_poc_admin.bat to enable WinDivert inline Hotspot packet shaping";
+        }
+    }
+    const hdrHsDns = document.getElementById("header-hs-dns-badge");
+    if (hdrHsDns && data.live_host) {
+        const isHs = Boolean(data.live_host.hotspot_active);
+        const dnsOk = data.live_host.hotspot_dns_ok;
+        if (!isHs) {
+            hdrHsDns.textContent = "Hotspot: Off";
+            hdrHsDns.style.color = "#64748b";
+            hdrHsDns.title = "Windows Mobile Hotspot (192.168.137.1) is not active";
+        } else if (dnsOk === true) {
+            hdrHsDns.textContent = "Hotspot DNS: OK";
+            hdrHsDns.style.color = "#059669";
+            hdrHsDns.title = "Windows Mobile Hotspot ICS & DNS proxy (192.168.137.1:53) responding normally";
+        } else if (dnsOk === false) {
+            hdrHsDns.textContent = "Hotspot DNS: Timeout";
+            hdrHsDns.style.color = "#dc2626";
+            hdrHsDns.title = "192.168.137.1:53 did not answer DNS — toggle Mobile Hotspot OFF/ON or restart SharedAccess";
+        } else {
+            hdrHsDns.textContent = "Hotspot: Active (Checking DNS...)";
+            hdrHsDns.style.color = "#0284c7";
         }
     }
     if (data.lp_policy) updateLpPolicyTable(data.lp_policy);
