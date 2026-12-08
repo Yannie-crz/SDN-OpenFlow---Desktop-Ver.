@@ -27,10 +27,10 @@ const ctx = canvas.getContext("2d");
 // Precise layout coordinates (760 x 380 canvas)
 const nodes = {
     gw: { id: "gw", name: "Gateway", sub: "10.0.0.1", type: "gateway", x: 60, y: 190, color: "#64748b" },
-    s1_core: { id: "s1_core", name: "Switch s1", sub: "DPID 0x01", type: "switch", x: 205, y: 190, color: "#2563eb" },
-    s2_acad: { id: "s2_acad", name: "Switch s2", sub: "Priority", type: "switch", x: 380, y: 95, color: "#059669" },
-    s3_admn: { id: "s3_admn", name: "Switch s3", sub: "Services", type: "switch", x: 380, y: 190, color: "#2563eb" },
-    s4_dorm: { id: "s4_dorm", name: "Switch s4", sub: "Clients", type: "switch", x: 380, y: 285, color: "#d97706" },
+    s1_core: { id: "s1_core", name: "vSwitch s1", sub: "DPID 0x01", type: "switch", x: 205, y: 190, color: "#2563eb" },
+    s2_acad: { id: "s2_acad", name: "vSwitch s2", sub: "Priority", type: "switch", x: 380, y: 95, color: "#059669" },
+    s3_admn: { id: "s3_admn", name: "vSwitch s3", sub: "Services", type: "switch", x: 380, y: 190, color: "#2563eb" },
+    s4_dorm: { id: "s4_dorm", name: "vSwitch s4", sub: "Clients", type: "switch", x: 380, y: 285, color: "#d97706" },
     h_lms: { id: "h_lms", name: "Web & Cloud", sub: "10.0.1.15", type: "host", x: 565, y: 70, color: "#059669", fid: "f_lms" },
     h_video: { id: "h_video", name: "Video/VoIP", sub: "10.0.1.25", type: "host", x: 565, y: 130, color: "#0284c7", fid: "f_video" },
     h_admin: { id: "h_admin", name: "Workstation", sub: "10.0.2.10", type: "host", x: 565, y: 190, color: "#2563eb", fid: "f_admin" },
@@ -65,7 +65,7 @@ const nodeMeta = {
         note: "Physical link bottleneck of the network. Under FIFO during peak hours, unmanaged queues overflow here, causing packet drops and bufferbloat."
     },
     s1_core: {
-        title: "Switch s1 (Aggregation Core)",
+        title: "vSwitch s1 (Aggregation Core)",
         badge: "DPID: 0000000000000001",
         badgeClass: "badge-blue",
         role: "Central Open vSwitch (OVS) datapath running OpenFlow 1.3.",
@@ -77,34 +77,34 @@ const nodeMeta = {
         note: "Orchestrates traffic prioritization. Under SDN-LP, dynamically enforces meter rate-limiting bands (OFPMeterMod) and hardware queue steering calculated by the SciPy HiGHS LP optimizer."
     },
     s2_acad: {
-        title: "Switch s2 (Priority Distribution)",
+        title: "vSwitch s2 (Priority Distribution)",
         badge: "Queue 1 · Fast-Lane",
         badgeClass: "badge-green",
         role: "Aggregates high-priority Web & Cloud apps and real-time Video/VoIP flows.",
         specs: [
-            { label: "Uplink Port", val: "p1 -> Switch s1" },
+            { label: "Uplink Port", val: "p1 -> vSwitch s1" },
             { label: "Access Ports", val: "eth1 (Web/Cloud), eth2 (Video/VoIP)" }
         ],
         note: "Classified under highest SLA priority (Weight 5.0 & 4.5). Forwarded via dedicated Priority Queue 1 with guaranteed bandwidth reservation and zero congestion packet loss."
     },
     s3_admn: {
-        title: "Switch s3 (Services Distribution)",
+        title: "vSwitch s3 (Services Distribution)",
         badge: "Queue 2 · Assured SLA",
         badgeClass: "badge-blue",
         role: "Aggregates workstation, system, API, and development service flows.",
         specs: [
-            { label: "Uplink Port", val: "p2 -> Switch s1" },
+            { label: "Uplink Port", val: "p2 -> vSwitch s1" },
             { label: "Access Ports", val: "eth1 (System & Dev Services)" }
         ],
         note: "Handles essential workstation and server transactions (Weight 3.0). Guaranteed a minimum reserved bandwidth floor in Queue 2."
     },
     s4_dorm: {
-        title: "Switch s4 (Client & Media Distribution)",
+        title: "vSwitch s4 (Client & Media Distribution)",
         badge: "Queue 3 · Meter-Policed",
         badgeClass: "badge-amber",
         role: "Aggregates high-bandwidth media streaming and bulk background downloads.",
         specs: [
-            { label: "Uplink Port", val: "p3 -> Switch s1" },
+            { label: "Uplink Port", val: "p3 -> vSwitch s1" },
             { label: "Access Ports", val: "eth1 (Media Stream), eth2 (Bulk Sync)" }
         ],
         note: "Elastic best-effort traffic. During congestion, the SDN LP optimizer dynamically programs OFPMBT_DROP meters (#4 and #5) here to throttle bulk usage and protect priority traffic."
@@ -172,7 +172,7 @@ const linkMeta = {
         badge: "Egress Trunk",
         badgeClass: "badge-red",
         specs: [
-            { label: "Switch Port", val: "Switch s1 eth0 -> Gateway" },
+            { label: "Switch Port", val: "vSwitch s1 eth0 -> Gateway" },
             { label: "Contention Point", val: "Core Aggregation Egress" }
         ],
         note: "The primary optimization target. Under SDN-LP, the SciPy HiGHS solver dynamically allocates egress capacity according to flow priority weights."
@@ -182,8 +182,8 @@ const linkMeta = {
         badge: "Port p1 · Queue 1",
         badgeClass: "badge-green",
         specs: [
-            { label: "Source Switch", val: "Switch s2 (Priority)" },
-            { label: "Ingress Port", val: "Switch s1 Port p1" }
+            { label: "Source Switch", val: "vSwitch s2 (Priority)" },
+            { label: "Ingress Port", val: "vSwitch s1 Port p1" }
         ],
         note: "Protected trunk line carrying Web & Cloud and Video/VoIP traffic with strict scheduling priority."
     },
@@ -192,8 +192,8 @@ const linkMeta = {
         badge: "Port p2 · Queue 2",
         badgeClass: "badge-blue",
         specs: [
-            { label: "Source Switch", val: "Switch s3 (Services)" },
-            { label: "Ingress Port", val: "Switch s1 Port p2" }
+            { label: "Source Switch", val: "vSwitch s3 (Services)" },
+            { label: "Ingress Port", val: "vSwitch s1 Port p2" }
         ],
         note: "Carries workstation and system service flows with reserved SLA bandwidth allocation."
     },
@@ -202,57 +202,57 @@ const linkMeta = {
         badge: "Port p3 · Meter-Policed",
         badgeClass: "badge-amber",
         specs: [
-            { label: "Source Switch", val: "Switch s4 (Clients)" },
-            { label: "Ingress Port", val: "Switch s1 Port p3" }
+            { label: "Source Switch", val: "vSwitch s4 (Clients)" },
+            { label: "Ingress Port", val: "vSwitch s1 Port p3" }
         ],
         note: "Subject to dynamic OpenFlow meter band throttling whenever total ingress demand exceeds link capacity."
     },
     "h_lms-s2_acad": {
         title: "Priority Host Access Link (eth1)",
-        badge: "Switch s2 · eth1",
+        badge: "vSwitch s2 · eth1",
         badgeClass: "badge-green",
         specs: [
-            { label: "Interface", val: "Switch s2 eth1" },
+            { label: "Interface", val: "vSwitch s2 eth1" },
             { label: "Flow Class", val: "f_lms (Queue 1 • W: 5.0)" }
         ],
         note: "High-priority access link mapped to OpenFlow Queue 1 and Meter #1."
     },
     "h_video-s2_acad": {
         title: "Video/VoIP Access Link (eth2)",
-        badge: "Switch s2 · eth2",
+        badge: "vSwitch s2 · eth2",
         badgeClass: "badge-cyan",
         specs: [
-            { label: "Interface", val: "Switch s2 eth2" },
+            { label: "Interface", val: "vSwitch s2 eth2" },
             { label: "Flow Class", val: "f_video (Queue 1 • W: 4.5)" }
         ],
         note: "Low-jitter real-time media access link mapped to OpenFlow Queue 1 and Meter #2."
     },
     "h_admin-s3_admn": {
         title: "Services Access Link (eth1)",
-        badge: "Switch s3 · eth1",
+        badge: "vSwitch s3 · eth1",
         badgeClass: "badge-blue",
         specs: [
-            { label: "Interface", val: "Switch s3 eth1" },
+            { label: "Interface", val: "vSwitch s3 eth1" },
             { label: "Flow Class", val: "f_admin (Queue 2 • W: 3.0)" }
         ],
         note: "Assured service access link mapped to OpenFlow Queue 2 and Meter #3."
     },
     "h_stream-s4_dorm": {
         title: "Media Stream Access Link (eth1)",
-        badge: "Switch s4 · eth1",
+        badge: "vSwitch s4 · eth1",
         badgeClass: "badge-amber",
         specs: [
-            { label: "Interface", val: "Switch s4 eth1" },
+            { label: "Interface", val: "vSwitch s4 eth1" },
             { label: "Flow Class", val: "f_stream (Meter #4 • W: 1.0)" }
         ],
         note: "Best-effort media streaming link policed by OpenFlow Meter #4."
     },
     "h_bulk-s4_dorm": {
         title: "Bulk Transfer Access Link (eth2)",
-        badge: "Switch s4 · eth2",
+        badge: "vSwitch s4 · eth2",
         badgeClass: "badge-red",
         specs: [
-            { label: "Interface", val: "Switch s4 eth2" },
+            { label: "Interface", val: "vSwitch s4 eth2" },
             { label: "Flow Class", val: "f_bulk (Meter #5 • W: 0.5)" }
         ],
         note: "Scavenger bulk traffic link policed by OpenFlow Meter #5."
@@ -594,7 +594,7 @@ function renderTopology() {
 
         p.progress += p.speed;
 
-        // Live data-plane driven packet drop visualization at Switch s1 / s4
+        // Live data-plane driven packet drop visualization at vSwitch s1 / s4
         if (p.pathIndex === 1 && !p.dropped && telemetryData && telemetryData.flow_metrics) {
             const fm = telemetryData.flow_metrics[p.flowId];
             const dropProb = fm ? (fm.loss_pct / 100.0) * 0.25 : 0.0;
@@ -1090,7 +1090,7 @@ function updateMathLog(lpResult, ofpChannel, dpStats) {
     if (dpStats) {
         log += `\n--- Live UDP Socket Data Plane Telemetry ---\n`;
         log += `Data Plane Engine : ${dpStats.engine}\n`;
-        log += `Switch s1 Socket  : 127.0.0.1:${dpStats.switch_udp_port} -> Gateway Socket 127.0.0.1:${dpStats.gateway_udp_port}\n`;
+        log += `vSwitch s1 Socket  : 127.0.0.1:${dpStats.switch_udp_port} -> Gateway Socket 127.0.0.1:${dpStats.gateway_udp_port}\n`;
         log += `Packet Counters   : Matched=${dpStats.total_matched_packets.toLocaleString()} | Delivered=${dpStats.total_rx_packets.toLocaleString()} | Dropped=${dpStats.total_dropped_packets.toLocaleString()}\n`;
         log += `FIFO Buffer Depth : ${dpStats.fifo_buffer_occupancy_kb} / ${dpStats.fifo_buffer_capacity_kb} KB (${dpStats.fifo_buffer_pct}%)\n`;
     }

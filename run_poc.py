@@ -55,7 +55,16 @@ def free_port_if_stale(port):
             pass
 
         if killed_pids:
-            time.sleep(0.4)
+            time.sleep(0.5)
+            # Force-kill any stubborn old PoC process still blocked in kernel WinDivertRecv()
+            for pid in killed_pids:
+                try:
+                    proc = psutil.Process(pid)
+                    if proc.is_running():
+                        proc.kill()
+                except Exception:
+                    pass
+            time.sleep(0.3)
     except Exception:
         pass
 

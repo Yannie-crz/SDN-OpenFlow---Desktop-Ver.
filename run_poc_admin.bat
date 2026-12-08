@@ -17,4 +17,5 @@ echo   Connect phones/laptops to Windows Mobile Hotspot (192.168.137.0/24)
 echo ===============================================================================
 echo.
 python run_poc.py
+sc stop WinDivert >nul 2>&1
 pause

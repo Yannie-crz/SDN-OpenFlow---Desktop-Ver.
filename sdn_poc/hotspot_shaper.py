@@ -141,10 +141,21 @@ class HotspotWinDivertShaper:
         self.total_packets_dropped: int = 0
         self.total_bytes_passed: int = 0
         self.total_bytes_dropped: int = 0
+        self.send_errors: int = 0
+        self.last_error: str = ""
+        self._consecutive_send_errors: int = 0
 
         self._stop_event = threading.Event()
-        self._handle = None
+        self._handle = None          # Passive Flag.SNIFF monitor (never blocks/alters uncapped traffic)
         self._thread: Optional[threading.Thread] = None
+
+        self._drop_handle = None     # Kernel Flag.DROP handle for explicitly BLOCKed Hotspot IPs
+        self._drop_filter: str = ""
+
+        self._shape_handle = None    # Targeted NETWORK_FORWARD handle ONLY for actively throttled Hotspot IPs
+        self._shape_filter: str = ""
+        self._shape_stop = threading.Event()
+        self._shape_thread: Optional[threading.Thread] = None
 
         atexit.register(self.stop)
         if auto_start:
@@ -169,18 +180,22 @@ class HotspotWinDivertShaper:
                 return False
 
             try:
+                # Passive Flag.SNIFF monitor: measures live Mbps/packets for all Hotspot clients
+                # WITHOUT intercepting or re-injecting uncapped TCP/HTTPS/Speedtest traffic.
                 handle = pydivert.WinDivert(
                     HOTSPOT_FILTER,
                     layer=pydivert.Layer.NETWORK_FORWARD,
-                    priority=0,
+                    priority=10,
+                    flags=pydivert.Flag.SNIFF,
                 )
                 handle.open()
                 self._handle = handle
                 self._stop_event.clear()
                 self.active = True
-                self.status_message = "WinDivert Inline Active (192.168.137.0/24)"
-                self._thread = threading.Thread(target=self._packet_loop, name="WinDivertHotspotShaper", daemon=True)
+                self.status_message = "WinDivert Active (SNIFF + On-Demand Inline QoS)"
+                self._thread = threading.Thread(target=self._sniff_loop, name="WinDivertHotspotSniff", daemon=True)
                 self._thread.start()
+                self._reconcile_enforcement_locked()
                 return True
             except Exception as e:
                 self.active = False
@@ -190,19 +205,105 @@ class HotspotWinDivertShaper:
 
     def stop(self):
         self._stop_event.set()
+        self._shape_stop.set()
         with self._lock:
-            h = self._handle
+            handles = [self._handle, self._drop_handle, self._shape_handle]
             self._handle = None
+            self._drop_handle = None
+            self._drop_filter = ""
+            self._shape_handle = None
+            self._shape_filter = ""
             self.active = False
-        if h is not None:
-            try:
-                h.close()
-            except Exception:
-                pass
+        for h in handles:
+            if h is not None:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _build_ip_filter(ips) -> str:
+        valid = sorted(ip for ip in ips if ip and ip.startswith(HOTSPOT_SUBNET_PREFIX) and ip != "192.168.137.1")
+        if not valid:
+            return ""
+        clauses = [f"(ip.SrcAddr == {ip} or ip.DstAddr == {ip})" for ip in valid]
+        return "ip and (" + " or ".join(clauses) + ")"
+
+    def _reconcile_enforcement_locked(self):
+        """
+        Syncs kernel Flag.DROP (for BLOCKed IPs) and targeted NETWORK_FORWARD (ONLY for actively
+        throttled IPs in SDN_LP mode). Uncapped / FIFO / Priority devices stay 100% native kernel speed.
+        Caller must hold self._lock.
+        """
+        if not self.active or not self.pydivert_installed or not self.is_admin:
+            return
+
+        blocked_ips = [ip for ip, b in self.buckets.items() if b.policy == "BLOCK"]
+        throttled_ips = [
+            ip for ip, b in self.buckets.items()
+            if b.policy != "BLOCK" and self.mode == "SDN_LP" and b.rate_mbps > 0.0
+        ]
+
+        # 1. Reconcile kernel-level DROP handle for BLOCKed IPs
+        want_drop_filter = self._build_ip_filter(blocked_ips)
+        if want_drop_filter != self._drop_filter:
+            if self._drop_handle is not None:
+                try:
+                    self._drop_handle.close()
+                except Exception:
+                    pass
+                self._drop_handle = None
+            self._drop_filter = ""
+            if want_drop_filter:
+                try:
+                    dh = pydivert.WinDivert(
+                        want_drop_filter,
+                        layer=pydivert.Layer.NETWORK_FORWARD,
+                        priority=0,
+                        flags=pydivert.Flag.DROP,
+                    )
+                    dh.open()
+                    self._drop_handle = dh
+                    self._drop_filter = want_drop_filter
+                except Exception as e:
+                    self.last_error = f"DROP handle error: {e}"
+
+        # 2. Reconcile targeted inline shaping handle ONLY for throttled IPs
+        want_shape_filter = self._build_ip_filter(throttled_ips)
+        if want_shape_filter != self._shape_filter:
+            self._shape_stop.set()
+            if self._shape_handle is not None:
+                try:
+                    self._shape_handle.close()
+                except Exception:
+                    pass
+                self._shape_handle = None
+            self._shape_filter = ""
+            if want_shape_filter:
+                try:
+                    sh = pydivert.WinDivert(
+                        want_shape_filter,
+                        layer=pydivert.Layer.NETWORK_FORWARD,
+                        priority=1,
+                    )
+                    sh.open()
+                    self._shape_handle = sh
+                    self._shape_filter = want_shape_filter
+                    self._shape_stop = threading.Event()
+                    self._shape_thread = threading.Thread(
+                        target=self._shape_loop,
+                        args=(sh, self._shape_stop),
+                        name="WinDivertHotspotShape",
+                        daemon=True,
+                    )
+                    self._shape_thread.start()
+                except Exception as e:
+                    self.last_error = f"Shape handle error: {e}"
 
     def set_mode(self, mode: str):
         with self._lock:
             self.mode = mode
+            self._reconcile_enforcement_locked()
 
     def set_device_rule(self, ip: str, policy: str, rate_mbps: float):
         """Sets or updates the real inline rate limit / block rule for a Hotspot device IP."""
@@ -221,6 +322,7 @@ class HotspotWinDivertShaper:
                 self.buckets[ip].update_policy(policy, effective_rate)
             else:
                 self.buckets[ip] = DeviceTokenBucket(ip, policy=policy, rate_mbps=effective_rate)
+            self._reconcile_enforcement_locked()
 
     def set_device_custom_rate(self, ip: str, rate_mbps: float, fallback_policy: str = "f_stream", fallback_rate_mbps: float = 0.0):
         """
@@ -246,6 +348,7 @@ class HotspotWinDivertShaper:
                 eff = 0.0 if cur_pol in ("BLOCK", "f_lms", "f_video", "f_admin") else max(0.1, float(fallback_rate_mbps))
                 if ip in self.buckets:
                     self.buckets[ip].update_policy(cur_pol, eff)
+            self._reconcile_enforcement_locked()
 
     def sync_policy_rates(self, device_policies: Dict[str, str], alloc_by_flow: Dict[str, float]):
         """Re-syncs all per-device WinDivert token buckets whenever LP allocations change."""
@@ -263,6 +366,7 @@ class HotspotWinDivertShaper:
                     self.buckets[ip].update_policy(pol, rate)
                 else:
                     self.buckets[ip] = DeviceTokenBucket(ip, policy=pol, rate_mbps=rate)
+            self._reconcile_enforcement_locked()
 
     def _extract_client_ip(self, src_addr: str, dst_addr: str) -> Optional[str]:
         if src_addr and src_addr.startswith(HOTSPOT_SUBNET_PREFIX) and src_addr != "192.168.137.1":
@@ -271,7 +375,61 @@ class HotspotWinDivertShaper:
             return dst_addr
         return None
 
-    def _packet_loop(self):
+    @staticmethod
+    def _is_essential_control_packet(packet) -> bool:
+        """Keep DNS (53), DHCP (67/68), and ICMP flowing unless the device is explicitly BLOCKed."""
+        try:
+            if getattr(packet, "icmp", None) is not None:
+                return True
+            src_port = getattr(packet, "src_port", None)
+            dst_port = getattr(packet, "dst_port", None)
+            if src_port in (53, 67, 68) or dst_port in (53, 67, 68):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _reinject_packet(self, handle, packet) -> bool:
+        """
+        Re-inject a forwarded packet with properly recalculated WinDivert 2.2 checksums.
+        Works around a pydivert 4.0.1 bug where Packet.recalculate_checksums() sets
+        IPChecksum/TCPChecksum/UDPChecksum = 1 *before* calling WinDivertHelperCalcChecksums,
+        causing WinDivert 2.2 to skip recomputing hardware-offloaded checksums.
+        """
+        try:
+            raw = getattr(packet, "raw", None)
+            addr = getattr(packet, "wd_addr", None)
+            if raw is not None and addr is not None and pydivert is not None:
+                from pydivert import windivert_dll
+                addr.IPChecksum = 0
+                addr.TCPChecksum = 0
+                addr.UDPChecksum = 0
+                buff = (ctypes.c_char * len(raw)).from_buffer(raw)
+                windivert_dll.WinDivertHelperCalcChecksums(
+                    ctypes.byref(buff), len(raw), ctypes.byref(addr), 0
+                )
+            handle.send(packet, recalculate_checksum=False)
+            self._consecutive_send_errors = 0
+            return True
+        except Exception as e:
+            self.send_errors += 1
+            self._consecutive_send_errors += 1
+            self.last_error = str(e)
+            # Fail-open: if WinDivert cannot re-inject packets, release the handle so Hotspot internet never stalls
+            if self._consecutive_send_errors >= 25:
+                self.status_message = f"WinDivert paused (fail-open after send error: {e})"
+                self._stop_event.set()
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                with self._lock:
+                    self._handle = None
+                    self.active = False
+            return False
+
+    def _sniff_loop(self):
+        """Passive Flag.SNIFF telemetry loop: never blocks or re-injects packets."""
         while not self._stop_event.is_set():
             h = self._handle
             if h is None:
@@ -283,6 +441,39 @@ class HotspotWinDivertShaper:
                     break
                 time.sleep(0.01)
                 continue
+            if packet is None:
+                continue
+            try:
+                client_ip = self._extract_client_ip(getattr(packet, "src_addr", ""), getattr(packet, "dst_addr", ""))
+                if not client_ip:
+                    continue
+                pkt_len = len(packet.raw) if getattr(packet, "raw", None) is not None else 1500
+                now = time.perf_counter()
+                with self._lock:
+                    bucket = self.buckets.get(client_ip)
+                    if bucket is None:
+                        bucket = DeviceTokenBucket(client_ip, policy="f_lms", rate_mbps=0.0)
+                        self.buckets[client_ip] = bucket
+                    # Only count here for devices NOT currently handled by the active shape loop
+                    if not (bucket.policy != "BLOCK" and self.mode == "SDN_LP" and bucket.rate_mbps > 0.0):
+                        bucket.packets_passed += 1
+                        bucket.bytes_passed += pkt_len
+                        bucket._update_rate_window(now, pkt_len)
+                        self.total_packets_passed += 1
+                        self.total_bytes_passed += pkt_len
+            except Exception:
+                pass
+
+    def _shape_loop(self, handle, stop_evt: threading.Event):
+        """Targeted inline shaping loop: ONLY active for explicitly throttled Hotspot IPs."""
+        while not stop_evt.is_set() and not self._stop_event.is_set():
+            try:
+                packet = handle.recv()
+            except Exception:
+                if stop_evt.is_set() or self._stop_event.is_set():
+                    break
+                time.sleep(0.01)
+                continue
 
             if packet is None:
                 continue
@@ -290,31 +481,30 @@ class HotspotWinDivertShaper:
             try:
                 client_ip = self._extract_client_ip(getattr(packet, "src_addr", ""), getattr(packet, "dst_addr", ""))
                 pkt_len = len(packet.raw) if getattr(packet, "raw", None) is not None else 1500
+                is_essential = self._is_essential_control_packet(packet)
 
                 allow = True
                 if client_ip:
                     with self._lock:
                         bucket = self.buckets.get(client_ip)
-                        if bucket is None:
-                            # Auto-track newly seen Hotspot clients (uncapped until assigned a policy)
-                            bucket = DeviceTokenBucket(client_ip, policy="f_lms", rate_mbps=0.0)
-                            self.buckets[client_ip] = bucket
-                        allow = bucket.evaluate_packet(pkt_len, self.mode)
-                        if allow:
-                            self.total_packets_passed += 1
-                            self.total_bytes_passed += pkt_len
-                        else:
-                            self.total_packets_dropped += 1
-                            self.total_bytes_dropped += pkt_len
+                        if bucket is not None:
+                            if is_essential and bucket.policy != "BLOCK":
+                                bucket.packets_passed += 1
+                                bucket.bytes_passed += pkt_len
+                                allow = True
+                            else:
+                                allow = bucket.evaluate_packet(pkt_len, self.mode)
+                            if allow:
+                                self.total_packets_passed += 1
+                                self.total_bytes_passed += pkt_len
+                            else:
+                                self.total_packets_dropped += 1
+                                self.total_bytes_dropped += pkt_len
 
                 if allow:
-                    h.send(packet)
+                    self._reinject_packet(handle, packet)
             except Exception:
-                # Never silently stall the hotspot if an unexpected packet format appears
-                try:
-                    h.send(packet)
-                except Exception:
-                    pass
+                self._reinject_packet(handle, packet)
 
     def get_status(self) -> Dict[str, Any]:
         now = time.perf_counter()
@@ -344,5 +534,7 @@ class HotspotWinDivertShaper:
                 "total_packets_dropped": self.total_packets_dropped,
                 "total_mb_passed": round(self.total_bytes_passed / (1024 * 1024), 2),
                 "total_mb_dropped": round(self.total_bytes_dropped / (1024 * 1024), 2),
+                "send_errors": self.send_errors,
+                "last_error": self.last_error,
                 "devices": per_device,
             }
