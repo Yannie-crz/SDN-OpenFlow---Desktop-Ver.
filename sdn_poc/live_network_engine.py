@@ -140,6 +140,8 @@ class LiveHostNetworkEngine:
         self.os_qos_enforcement_status: Dict[str, str] = {}
         self._applied_os_rule_ips: set = set()
         self.is_admin: bool = self._check_is_admin()
+        self._hotspot_nic_cache: Optional[Tuple[str, str]] = None
+        self._hotspot_nic_cache_ts: float = 0.0
         self.hotspot_active: bool = self._detect_hotspot_nic() is not None
         self.hotspot_dns_ok: Optional[bool] = None
         self._last_hs_dns_probe_ts: float = 0.0
@@ -265,8 +267,13 @@ class LiveHostNetworkEngine:
     def _detect_hotspot_nic(self) -> Optional[Tuple[str, str]]:
         """
         Detects if Windows Mobile Hotspot ('Local Area Connection* X' / 192.168.137.1) is currently active.
+        Cached for 5 seconds to avoid repeated OS adapter enumeration on every telemetry poll.
         Returns (nic_name, hotspot_gateway_ip) if active, else None.
         """
+        now = time.time()
+        if (now - self._hotspot_nic_cache_ts) < 5.0:
+            return self._hotspot_nic_cache
+        found = None
         try:
             stats = psutil.net_if_stats()
             addrs = psutil.net_if_addrs()
@@ -277,10 +284,13 @@ class LiveHostNetworkEngine:
                 if not ip or ip.startswith("127.") or ip.startswith("169.254."):
                     continue
                 if "local area connection*" in nic.lower() or ip.startswith("192.168.137."):
-                    return nic, ip
+                    found = (nic, ip)
+                    break
         except Exception:
             pass
-        return None
+        self._hotspot_nic_cache = found
+        self._hotspot_nic_cache_ts = now
+        return found
 
     def _query_windows_hotspot_client_names(self) -> Dict[str, str]:
         """
@@ -997,11 +1007,12 @@ class LiveHostNetworkEngine:
         tick = 0
         while self._bg_running:
             self._scan_active_host_connections()
-            self._measure_internet_rtt()
-            if tick % 3 == 0:
+            if tick % 2 == 0:
+                self._measure_internet_rtt()
+            if tick % 8 == 0:
                 self._refresh_dns_cache_apps()
-            if tick % 10 == 0:
-                self.scan_lan_devices(active_sweep=(tick % 30 == 0))
+            if tick % 15 == 0:
+                self.scan_lan_devices(active_sweep=(tick % 45 == 0))
             tick += 1
             time.sleep(2.0)
 
@@ -1028,13 +1039,15 @@ class LiveHostNetworkEngine:
         """
         detected_services: List[str] = []
         seen = set()
+        no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             out = subprocess.check_output(
                 ["ipconfig", "/displaydns"],
                 text=True,
-                timeout=1.8,
+                timeout=1.5,
                 errors="ignore",
-                stderr=subprocess.DEVNULL
+                stderr=subprocess.DEVNULL,
+                creationflags=no_win,
             )
             for line in out.splitlines():
                 if "Record Name" in line and ":" in line:
@@ -1048,41 +1061,6 @@ class LiveHostNetworkEngine:
         if detected_services:
             with self._lock:
                 self.cached_dns_domains = detected_services[:8]
-
-        # Also query Windows NAT active sessions (`Get-NetNatSession`) when Mobile Hotspot is active
-        try:
-            hs_info = self._detect_hotspot_nic()
-            if hs_info:
-                ps_nat = "Get-NetNatSession -ErrorAction SilentlyContinue | Select-Object -First 40 InternalSourceAddress,ExternalDestinationAddress,ExternalDestinationPort,Protocol | ForEach-Object { Write-Output ($_.InternalSourceAddress + '|' + $_.ExternalDestinationAddress + '|' + $_.ExternalDestinationPort + '|' + $_.Protocol) }"
-                nat_out = subprocess.check_output(
-                    ["powershell", "-NoProfile", "-Command", ps_nat],
-                    text=True,
-                    timeout=1.8,
-                    errors="ignore",
-                    stderr=subprocess.DEVNULL
-                )
-                per_ip_apps: Dict[str, List[str]] = {}
-                for row in nat_out.splitlines():
-                    if "|" not in row:
-                        continue
-                    parts = row.strip().split("|")
-                    if len(parts) < 3:
-                        continue
-                    src_ip, dst_ip, dst_port_str = parts[0].strip(), parts[1].strip(), parts[2].strip()
-                    host = self._resolve_hostname_async(dst_ip)
-                    sig = self._match_app_signature(host)
-                    app_lbl = sig[0] if sig else (f"HTTPS ({host[:18]})" if dst_port_str == "443" else f"Port {dst_port_str}")
-                    lst = per_ip_apps.setdefault(src_ip, [])
-                    if app_lbl not in lst:
-                        lst.append(app_lbl)
-                with self._lock:
-                    for sip, alst in per_ip_apps.items():
-                        self.device_active_apps[sip] = alst[:4]
-                        for d in self.lan_devices:
-                            if d.get("ip") == sip:
-                                d["active_apps"] = alst[:4]
-        except Exception:
-            pass
 
     def _start_dpi_sniffer_if_available(self):
         """
@@ -1589,6 +1567,7 @@ class LiveHostNetworkEngine:
         if not self._hs_dns_repair_lock.acquire(blocking=False):
             return {"success": False, "dns_ok": bool(self.hotspot_dns_ok), "message": "Hotspot DNS repair already in progress"}
         try:
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             # 1. Ensure inbound UDP 53 rule exists for Mobile Hotspot DNS
             subprocess.run(
                 [
@@ -1597,13 +1576,13 @@ class LiveHostNetworkEngine:
                     "New-NetFirewallRule -DisplayName 'Allow Mobile Hotspot DNS' -Direction Inbound -Protocol UDP "
                     "-LocalPort 53 -LocalAddress 192.168.137.1 -Action Allow -ErrorAction SilentlyContinue | Out-Null }"
                 ],
-                capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW
+                capture_output=True, timeout=6, creationflags=no_win
             )
 
             # 2. Try clean restart of SharedAccess; if hung, force-kill its PID and start fresh
             res = subprocess.run(
                 ["sc.exe", "queryex", "SharedAccess"],
-                capture_output=True, text=True, timeout=4, creationflags=CREATE_NO_WINDOW
+                capture_output=True, text=True, timeout=4, creationflags=no_win
             )
             pid = None
             for line in (res.stdout or "").splitlines():
@@ -1617,13 +1596,13 @@ class LiveHostNetworkEngine:
             if pid:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(pid)],
-                    capture_output=True, timeout=5, creationflags=CREATE_NO_WINDOW
+                    capture_output=True, timeout=5, creationflags=no_win
                 )
                 time.sleep(0.6)
 
             subprocess.run(
                 ["sc.exe", "start", "SharedAccess"],
-                capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW
+                capture_output=True, timeout=6, creationflags=no_win
             )
             time.sleep(1.0)
 

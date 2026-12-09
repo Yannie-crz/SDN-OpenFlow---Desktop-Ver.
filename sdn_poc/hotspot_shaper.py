@@ -47,7 +47,7 @@ class DeviceTokenBucket:
         self.rate_mbps = max(0.0, float(rate_mbps))
         self.rate_bytes_per_sec = (self.rate_mbps * 1_000_000.0) / 8.0
         # 120ms burst window (min 16 KB) so TCP handshakes & small control packets flow smoothly
-        self.burst_bytes = max(16384.0, self.rate_bytes_per_sec * 0.12)
+        self.burst_bytes = max(32768.0, self.rate_bytes_per_sec * 0.25)
         self.tokens_bytes = self.burst_bytes
         self.last_refill_ts = time.perf_counter()
 
@@ -66,7 +66,7 @@ class DeviceTokenBucket:
         self.policy = policy
         self.rate_mbps = max(0.0, float(rate_mbps))
         self.rate_bytes_per_sec = (self.rate_mbps * 1_000_000.0) / 8.0
-        self.burst_bytes = max(16384.0, self.rate_bytes_per_sec * 0.12)
+        self.burst_bytes = max(32768.0, self.rate_bytes_per_sec * 0.25)
         self.tokens_bytes = min(self.tokens_bytes, self.burst_bytes)
 
     def _refill(self, now: float):
@@ -400,14 +400,16 @@ class HotspotWinDivertShaper:
             raw = getattr(packet, "raw", None)
             addr = getattr(packet, "wd_addr", None)
             if raw is not None and addr is not None and pydivert is not None:
-                from pydivert import windivert_dll
-                addr.IPChecksum = 0
-                addr.TCPChecksum = 0
-                addr.UDPChecksum = 0
-                buff = (ctypes.c_char * len(raw)).from_buffer(raw)
-                windivert_dll.WinDivertHelperCalcChecksums(
-                    ctypes.byref(buff), len(raw), ctypes.byref(addr), 0
-                )
+                # Only recalculate when a hardware-offloaded checksum flag is unset (0)
+                if not (addr.IPChecksum and (addr.TCPChecksum or addr.UDPChecksum)):
+                    from pydivert import windivert_dll
+                    addr.IPChecksum = 0
+                    addr.TCPChecksum = 0
+                    addr.UDPChecksum = 0
+                    buff = (ctypes.c_char * len(raw)).from_buffer(raw)
+                    windivert_dll.WinDivertHelperCalcChecksums(
+                        ctypes.byref(buff), len(raw), ctypes.byref(addr), 0
+                    )
             handle.send(packet, recalculate_checksum=False)
             self._consecutive_send_errors = 0
             return True

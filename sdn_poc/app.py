@@ -438,7 +438,7 @@ def reset_lp_policy():
 def fix_hotspot_dns():
     """Restarts hung Windows ICS (SharedAccess) DNS proxy on 192.168.137.1:53 (Admin mode)."""
     res = simulator.live_host.repair_hotspot_dns()
-    simulator._record_event("INFO" if res.get("success") else "WARN", "HOTSPOT_DNS", res.get("message", "Hotspot DNS check"))
+    simulator.log_event("INFO" if res.get("success") else "WARN", "HOTSPOT_DNS", res.get("message", "Hotspot DNS check"))
     return jsonify(res)
 
 
