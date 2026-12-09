@@ -143,6 +143,8 @@ class LiveHostNetworkEngine:
         self.hotspot_active: bool = self._detect_hotspot_nic() is not None
         self.hotspot_dns_ok: Optional[bool] = None
         self._last_hs_dns_probe_ts: float = 0.0
+        self._hs_dns_repair_lock = threading.Lock()
+        self._auto_repaired_dns_once: bool = False
         self.windivert_shaper = HotspotWinDivertShaper(auto_start=True)
         atexit.register(self.cleanup_os_qos_rules)
         # Live detected applications & services per device IP: ip -> List[str] (e.g. ['YouTube', 'Discord', 'Brave Browser'])
@@ -1553,9 +1555,8 @@ class LiveHostNetworkEngine:
             threading.Thread(target=self._probe_hotspot_dns_worker, daemon=True).start()
         return self.hotspot_dns_ok
 
-    def _probe_hotspot_dns_worker(self):
+    def _probe_hotspot_dns_sync(self) -> bool:
         """Sends a minimal 28-byte UDP DNS query (google.com A) to 192.168.137.1:53."""
-        # Standard DNS query header + QNAME google.com + QTYPE A + QCLASS IN
         dns_query = (
             b"\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
             b"\x06google\x03com\x00\x00\x01\x00\x01"
@@ -1565,9 +1566,79 @@ class LiveHostNetworkEngine:
                 s.settimeout(0.6)
                 s.sendto(dns_query, ("192.168.137.1", 53))
                 resp, _ = s.recvfrom(512)
-                self.hotspot_dns_ok = bool(resp and len(resp) >= 12)
+                return bool(resp and len(resp) >= 12)
         except Exception:
-            self.hotspot_dns_ok = False
+            return False
+
+    def _probe_hotspot_dns_worker(self):
+        ok = self._probe_hotspot_dns_sync()
+        self.hotspot_dns_ok = ok
+        # Auto-heal once on startup/detection if running as Admin and Windows ICS DNS proxy is hung
+        if not ok and self.is_admin and not self._auto_repaired_dns_once:
+            self._auto_repaired_dns_once = True
+            self.repair_hotspot_dns()
+
+    def repair_hotspot_dns(self) -> Dict[str, Any]:
+        """
+        Fixes the common Windows 11 ICS (SharedAccess) DNS proxy hang where 192.168.137.1:53
+        stops answering DNS queries (especially when Hyper-V virtual switches are present).
+        Requires Administrator elevation.
+        """
+        if not self.is_admin:
+            return {"success": False, "dns_ok": bool(self.hotspot_dns_ok), "message": "Administrator mode required (run_poc_admin.bat)"}
+        if not self._hs_dns_repair_lock.acquire(blocking=False):
+            return {"success": False, "dns_ok": bool(self.hotspot_dns_ok), "message": "Hotspot DNS repair already in progress"}
+        try:
+            # 1. Ensure inbound UDP 53 rule exists for Mobile Hotspot DNS
+            subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+                    "if (-not (Get-NetFirewallRule -DisplayName 'Allow Mobile Hotspot DNS' -ErrorAction SilentlyContinue)) { "
+                    "New-NetFirewallRule -DisplayName 'Allow Mobile Hotspot DNS' -Direction Inbound -Protocol UDP "
+                    "-LocalPort 53 -LocalAddress 192.168.137.1 -Action Allow -ErrorAction SilentlyContinue | Out-Null }"
+                ],
+                capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW
+            )
+
+            # 2. Try clean restart of SharedAccess; if hung, force-kill its PID and start fresh
+            res = subprocess.run(
+                ["sc.exe", "queryex", "SharedAccess"],
+                capture_output=True, text=True, timeout=4, creationflags=CREATE_NO_WINDOW
+            )
+            pid = None
+            for line in (res.stdout or "").splitlines():
+                if "PID" in line and ":" in line:
+                    try:
+                        val = int(line.split(":", 1)[1].strip())
+                        if val > 0:
+                            pid = val
+                    except ValueError:
+                        pass
+            if pid:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    capture_output=True, timeout=5, creationflags=CREATE_NO_WINDOW
+                )
+                time.sleep(0.6)
+
+            subprocess.run(
+                ["sc.exe", "start", "SharedAccess"],
+                capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW
+            )
+            time.sleep(1.0)
+
+            ok = self._probe_hotspot_dns_sync()
+            self.hotspot_dns_ok = ok
+            self._last_hs_dns_probe_ts = time.time()
+            return {
+                "success": ok,
+                "dns_ok": ok,
+                "message": "Hotspot DNS (192.168.137.1:53) restored!" if ok else "SharedAccess restarted — toggle Mobile Hotspot OFF/ON if phone still shows No Internet",
+            }
+        except Exception as e:
+            return {"success": False, "dns_ok": bool(self.hotspot_dns_ok), "message": f"Repair error: {e}"}
+        finally:
+            self._hs_dns_repair_lock.release()
 
     def set_device_qos_policy(self, ip: str, policy: str, allocated_rate_mbps: float) -> Dict[str, Any]:
         """

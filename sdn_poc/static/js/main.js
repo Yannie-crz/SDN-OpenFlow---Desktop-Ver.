@@ -913,12 +913,32 @@ function updateDashboard(data) {
             hdrHsDns.style.color = "#059669";
             hdrHsDns.title = "Windows Mobile Hotspot ICS & DNS proxy (192.168.137.1:53) responding normally";
         } else if (dnsOk === false) {
-            hdrHsDns.textContent = "Hotspot DNS: Timeout";
+            hdrHsDns.textContent = "Hotspot DNS: Timeout (Click to Fix)";
             hdrHsDns.style.color = "#dc2626";
-            hdrHsDns.title = "192.168.137.1:53 did not answer DNS — toggle Mobile Hotspot OFF/ON or restart SharedAccess";
+            hdrHsDns.style.cursor = "pointer";
+            hdrHsDns.title = "192.168.137.1:53 did not answer DNS — click to auto-restart Windows SharedAccess DNS proxy";
+            hdrHsDns.onclick = async () => {
+                hdrHsDns.textContent = "Hotspot DNS: Repairing...";
+                hdrHsDns.style.color = "#d97706";
+                try {
+                    const r = await fetch("/api/fix_hotspot_dns", { method: "POST" });
+                    const j = await r.json();
+                    hdrHsDns.textContent = j.dns_ok ? "Hotspot DNS: OK" : "Hotspot DNS: Toggle Hotspot";
+                    hdrHsDns.style.color = j.dns_ok ? "#059669" : "#dc2626";
+                    hdrHsDns.title = j.message || "";
+                } catch (e) {
+                    hdrHsDns.textContent = "Hotspot DNS: Retry";
+                }
+            };
         } else {
             hdrHsDns.textContent = "Hotspot: Active (Checking DNS...)";
             hdrHsDns.style.color = "#0284c7";
+            hdrHsDns.style.cursor = "default";
+            hdrHsDns.onclick = null;
+        }
+        if (!isHs || dnsOk === true) {
+            hdrHsDns.style.cursor = "default";
+            hdrHsDns.onclick = null;
         }
     }
     if (data.lp_policy) updateLpPolicyTable(data.lp_policy);
